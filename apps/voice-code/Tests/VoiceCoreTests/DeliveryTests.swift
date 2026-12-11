@@ -3,39 +3,39 @@ import Testing
 
 @testable import VoiceCore
 
-private func field(
-  _ bundle: String, role: String?, subrole: String? = nil, settable: Bool = true
-) -> FocusedField {
-  FocusedField(bundleIdentifier: bundle, role: role, subrole: subrole, isValueSettable: settable)
+private func field(_ bundle: String, subrole: String? = nil, trusted: Bool = true)
+  -> FocusedField
+{
+  FocusedField(bundleIdentifier: bundle, subrole: subrole, accessibilityTrusted: trusted)
 }
 
 @Test func pastesIntoEditableChatField() {
-  #expect(
-    PasteEligibility.refusal(for: field("com.tinyspeck.slackmacgap", role: "AXTextArea")) == nil)
-  #expect(PasteEligibility.refusal(for: field("com.apple.TextEdit", role: "AXTextField")) == nil)
+  #expect(PasteEligibility.refusal(for: field("com.apple.TextEdit", subrole: nil)) == nil)
 }
 
-@Test func refusesKnownTerminalsEvenWithEditableTextArea() {
+@Test func pastesIntoChatAppsWithIncompleteAccessibilityMetadata() {
+  #expect(PasteEligibility.refusal(for: field("com.tinyspeck.slackmacgap")) == nil)
+  #expect(PasteEligibility.refusal(for: field("com.hnc.Discord", subrole: "AXUnknown")) == nil)
+}
+
+@Test func missingAccessibilityTrustAsksForPermission() {
+  #expect(
+    PasteEligibility.refusal(for: field("com.tinyspeck.slackmacgap", trusted: false))
+      == .accessibilityDisabled)
+  #expect(
+    PasteEligibility.refusal(for: field("com.apple.Terminal", trusted: false))
+      == .accessibilityDisabled)
+}
+
+@Test func refusesKnownTerminals() {
   for bundle in ["com.apple.Terminal", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable"] {
-    #expect(PasteEligibility.refusal(for: field(bundle, role: "AXTextArea")) == .terminal)
+    #expect(PasteEligibility.refusal(for: field(bundle)) == .terminal)
   }
-}
-
-@Test func refusesUnknownOrNonEditableControls() {
-  #expect(
-    PasteEligibility.refusal(for: field("io.example.unlisted-term", role: nil))
-      == .notEditableText)
-  #expect(
-    PasteEligibility.refusal(for: field("com.apple.finder", role: "AXButton")) == .notEditableText)
-  #expect(
-    PasteEligibility.refusal(for: field("com.apple.Safari", role: "AXTextArea", settable: false))
-      == .notEditableText)
 }
 
 @Test func refusesSecureFields() {
   #expect(
-    PasteEligibility.refusal(
-      for: field("com.apple.Safari", role: "AXTextField", subrole: "AXSecureTextField"))
+    PasteEligibility.refusal(for: field("com.apple.Safari", subrole: "AXSecureTextField"))
       == .secureField)
 }
 

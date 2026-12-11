@@ -230,19 +230,13 @@ enum Neovim {
   private static func field(of element: AXUIElement?, in app: NSRunningApplication)
     -> FocusedField
   {
-    func string(_ attribute: String) -> String? {
-      guard let element else { return nil }
-      var value: CFTypeRef?
-      AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-      return value as? String
-    }
-    var settable = DarwinBoolean(false)
+    var subrole: CFTypeRef?
     if let element {
-      AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable)
+      AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
     }
     return FocusedField(
-      bundleIdentifier: app.bundleIdentifier, role: string(kAXRoleAttribute),
-      subrole: string(kAXSubroleAttribute), isValueSettable: settable.boolValue)
+      bundleIdentifier: app.bundleIdentifier, subrole: subrole as? String,
+      accessibilityTrusted: AXIsProcessTrusted())
   }
 
   func validateFocus() throws {
@@ -263,9 +257,7 @@ enum Neovim {
 
   func paste(_ text: String) async throws {
     guard AXIsProcessTrusted() else {
-      throw VoiceError.message(
-        "Enable Accessibility for VoiceCode to paste into other apps. Your result is ready to copy."
-      )
+      throw VoiceError.message(PasteRefusal.accessibilityDisabled.rawValue)
     }
     try validateFocus()
     let board = NSPasteboard.general

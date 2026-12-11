@@ -64,8 +64,9 @@ The previous clipboard is restored after paste unless another app changes it in 
 If you switch applications or focused accessibility elements while generation runs, the result remains available to copy instead.
 Applications that block synthetic paste or do not expose text-field accessibility may require **Copy** and a manual paste.
 Focus guards cannot detect every cursor move within the same text field.
-VoiceCode only pastes when the focused accessibility element is an editable text field or text area.
-Unrecognized controls, password fields, and known terminals are refused, and the result stays available to copy.
+VoiceCode refuses to paste into password fields and a list of known terminal apps, and the result stays available to copy.
+Other apps receive the paste even when they expose little accessibility metadata, so chat apps keep working.
+Terminal detection is not comprehensive: unlisted terminals and terminal panes inside editors cannot be recognized, so take care before dictating code there.
 Remote desktops are not supported targets.
 
 ## Neovim context and insertion

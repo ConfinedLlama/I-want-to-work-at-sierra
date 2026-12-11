@@ -85,7 +85,7 @@ public struct CodeReply: Codable, Sendable {
 public enum LocalEndpoint {
   public static func chatURL(_ value: String) throws -> URL {
     guard let url = URL(string: value), url.scheme == "http",
-      ["localhost", "127.0.0.1", "[::1]"].contains(url.host ?? ""),
+      ["localhost", "127.0.0.1", "::1"].contains(url.host ?? ""),
       url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
       url.path.isEmpty || url.path == "/"
     else {

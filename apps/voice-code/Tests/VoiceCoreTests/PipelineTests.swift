@@ -26,9 +26,12 @@ import Testing
   #expect(
     try LocalEndpoint.chatURL("http://127.0.0.1:11434").absoluteString
       == "http://127.0.0.1:11434/api/chat")
+  #expect(
+    try LocalEndpoint.chatURL("http://[::1]:11434").absoluteString == "http://[::1]:11434/api/chat")
   for url in [
     "https://example.com", "http://127.0.0.1.evil.test", "http://user:pass@localhost:11434",
     "http://localhost:11434/proxy", "http://localhost:11434?host=remote",
+    "http://[::2]:11434", "http://user:pass@[::1]:11434",
   ] {
     #expect(throws: (any Error).self) { try LocalEndpoint.chatURL(url) }
   }

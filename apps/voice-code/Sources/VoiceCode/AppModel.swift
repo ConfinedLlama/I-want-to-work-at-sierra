@@ -27,6 +27,7 @@ enum Destination: String, CaseIterable {
   @Published var message = "Press Control + Option + Space in any text field."
   @Published var isError = false
   @Published var context: EditorContext?
+  @Published var contextNotice: String?
   @Published var input = ""
   @Published var seconds = 0
   @Published var level: Float = 0
@@ -103,6 +104,7 @@ enum Destination: String, CaseIterable {
     shouldDeliver = deliver
     stopAfterPrepare = false
     context = nil
+    contextNotice = nil
     transcript = ""
     result = ""
     phase = .preparing
@@ -110,14 +112,15 @@ enum Destination: String, CaseIterable {
     message = "Preparing microphone and context..."
     Task { [self] in
       do {
-        if settings.useContext || destination == .neovim {
-          context = try await Neovim.capture(settings: settings)
-        }
+        try await loadContext(settings: settings, destination: capturedDestination)
         try await recorder.start()
         phase = .recording
         seconds = 0
         ticks = 0
-        message = "Listening. Press the shortcut again to finish."
+        message =
+          contextNotice == nil
+          ? "Listening. Press the shortcut again to finish."
+          : "Listening without Neovim context. Press the shortcut again to finish."
         showOverlay()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
           Task { @MainActor in self?.tick() }
@@ -182,15 +185,14 @@ enum Destination: String, CaseIterable {
     transcript = input
     result = ""
     context = nil
+    contextNotice = nil
     phase = .preparing
     isError = false
     let currentSettings = settings
     Task {
       defer { phase = .ready }
       do {
-        if currentSettings.useContext || destination == .neovim {
-          context = try await Neovim.capture(settings: currentSettings)
-        }
+        try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await generateAndDeliver(settings: currentSettings, deliver: false)
       } catch { fail(error) }
     }
@@ -209,6 +211,7 @@ enum Destination: String, CaseIterable {
     result = ""
     transcript = ""
     context = nil
+    contextNotice = nil
     isError = false
     phase = .transcribing
     message = "Transcribing imported audio locally with Whisper..."
@@ -225,14 +228,20 @@ enum Destination: String, CaseIterable {
         _ = try await ShellFreeProcess.run(
           executable: "/usr/bin/afconvert",
           arguments: ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", source.path, wav.path])
-        if currentSettings.useContext || destination == .neovim {
-          context = try await Neovim.capture(settings: currentSettings)
-        }
+        try await loadContext(settings: currentSettings, destination: capturedDestination)
         transcript = try await Models.transcribe(
           audio: wav, settings: currentSettings, context: context)
         try await generateAndDeliver(settings: currentSettings, deliver: false)
       } catch { fail(error) }
     }
+  }
+
+  private func loadContext(settings: Settings, destination: Destination) async throws {
+    let outcome = try await ContextLoader.load(
+      ContextNeed(useContext: settings.useContext, neovimDestination: destination == .neovim)
+    ) { try await Neovim.capture(settings: settings) }
+    context = outcome.context
+    contextNotice = outcome.notice
   }
 
   private func generateAndDeliver(settings: Settings, deliver: Bool) async throws {
@@ -259,10 +268,7 @@ enum Destination: String, CaseIterable {
       try await Neovim.insert(result, context: context, settings: settings)
       message = "Inserted into Neovim. Undo with u."
     } else if let target {
-      guard !target.isTerminal else {
-        throw VoiceError.message(
-          "For a terminal, choose the Neovim destination. The result is ready to copy.")
-      }
+      if let refusal = target.refusal { throw VoiceError.message(refusal.rawValue) }
       try await target.paste(result)
       message =
         "Paste sent to \(target.app.localizedName ?? "your app"). Result is also available here."
@@ -290,6 +296,7 @@ enum Destination: String, CaseIterable {
       defer { phase = .ready }
       do {
         context = try await Neovim.capture(settings: settings)
+        contextNotice = nil
         message =
           "Connected to \(context?.file.isEmpty == false ? context!.file : "an unnamed buffer")."
         isError = false

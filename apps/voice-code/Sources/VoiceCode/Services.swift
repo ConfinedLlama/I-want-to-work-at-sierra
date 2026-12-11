@@ -206,7 +206,7 @@ enum Neovim {
   let app: NSRunningApplication
   let element: AXUIElement?
   let selectedText: String
-  let isTerminal: Bool
+  let refusal: PasteRefusal?
 
   static func capture() -> PasteTarget? {
     guard let app = NSWorkspace.shared.frontmostApplication,
@@ -222,13 +222,27 @@ enum Neovim {
     if let element {
       AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected)
     }
-    let terminals = [
-      "com.apple.Terminal", "com.googlecode.iterm2", "com.github.wez.wezterm",
-      "com.mitchellh.ghostty", "org.alacritty",
-    ]
     return PasteTarget(
       app: app, element: element, selectedText: String((selected as? String ?? "").prefix(8000)),
-      isTerminal: terminals.contains(app.bundleIdentifier ?? ""))
+      refusal: PasteEligibility.refusal(for: field(of: element, in: app)))
+  }
+
+  private static func field(of element: AXUIElement?, in app: NSRunningApplication)
+    -> FocusedField
+  {
+    func string(_ attribute: String) -> String? {
+      guard let element else { return nil }
+      var value: CFTypeRef?
+      AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+      return value as? String
+    }
+    var settable = DarwinBoolean(false)
+    if let element {
+      AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable)
+    }
+    return FocusedField(
+      bundleIdentifier: app.bundleIdentifier, role: string(kAXRoleAttribute),
+      subrole: string(kAXSubroleAttribute), isValueSettable: settable.boolValue)
   }
 
   func validateFocus() throws {

@@ -64,7 +64,9 @@ The previous clipboard is restored after paste unless another app changes it in 
 If you switch applications or focused accessibility elements while generation runs, the result remains available to copy instead.
 Applications that block synthetic paste or do not expose text-field accessibility may require **Copy** and a manual paste.
 Focus guards cannot detect every cursor move within the same text field.
-Secure/password fields and remote desktops are not supported targets.
+VoiceCode only pastes when the focused accessibility element is an editable text field or text area.
+Unrecognized controls, password fields, and known terminals are refused, and the result stays available to copy.
+Remote desktops are not supported targets.
 
 ## Neovim context and insertion
 
@@ -88,8 +90,9 @@ nvim --listen "$HOME/.cache/nvim/voicecode.sock" example.py
 
 Then click **Check connection** in VoiceCode's Setup tab.
 Enable **Include connected Neovim context** to use that session while dictating in another app, including a chat.
+If the session is unreachable, Focused app dictation and previews continue without context and show a warning.
 To write directly into Neovim, choose **Neovim** as the destination.
-That destination always captures context and inserts into the explicitly connected session, even if another app is focused.
+That destination always requires context, stops if Neovim is unreachable, and inserts into the explicitly connected session, even if another app is focused.
 Terminal windows are not automatically pasted into because multiline generated code could otherwise become shell commands.
 
 The context contains:

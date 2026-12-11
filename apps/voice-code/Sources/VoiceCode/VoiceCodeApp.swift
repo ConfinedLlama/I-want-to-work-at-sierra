@@ -126,6 +126,10 @@ struct Dashboard: View {
           Text("Context is captured when recording starts. Connect a Neovim socket in Setup.")
             .font(.callout).foregroundStyle(.secondary)
         }
+        if let notice = model.contextNotice {
+          Label(notice, systemImage: "exclamationmark.triangle")
+            .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
         if model.destination == .neovim {
           Text(
             "Inserts literal text into the connected buffer. Changed buffers are never overwritten."

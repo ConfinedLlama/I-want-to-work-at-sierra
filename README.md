@@ -1,5 +1,7 @@
 # outbound
 
+For the macOS voice typing and Python coding app, see [VoiceCode](apps/voice-code/README.md).
+
 An outbound engagement pipeline I am building in the open.
 
 You give it an ideal customer profile, or what we call an ICP!

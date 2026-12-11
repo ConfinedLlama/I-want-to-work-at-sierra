@@ -1,0 +1,256 @@
+import AppKit
+import SwiftUI
+import VoiceCore
+
+@main struct VoiceCodeApp: App {
+  @StateObject private var model = AppModel()
+  var body: some Scene {
+    WindowGroup("VoiceCode", id: "main") {
+      Dashboard(model: model)
+        .frame(minWidth: 720, minHeight: 650)
+        .onAppear {
+          if !started {
+            model.installShortcuts()
+            started = true
+          }
+        }
+    }
+    .defaultSize(width: 820, height: 760)
+    MenuBarExtra("VoiceCode", systemImage: model.phase == .recording ? "mic.fill" : "waveform") {
+      MenuContents(model: model)
+    }
+  }
+  @State private var started = false
+}
+
+struct MenuContents: View {
+  @ObservedObject var model: AppModel
+  @Environment(\.openWindow) private var openWindow
+  var body: some View {
+    Text("\(model.mode.rawValue) · \(model.phase.rawValue)")
+    Button(model.phase == .recording ? "Finish recording" : "Record") { model.toggle() }
+      .disabled(model.busy && model.phase != .recording)
+    Picker("Mode", selection: $model.mode) {
+      ForEach(VoiceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+    }.disabled(model.busy)
+    Divider()
+    Button("Open VoiceCode") {
+      openWindow(id: "main")
+      NSApp.activate(ignoringOtherApps: true)
+    }
+    Button("Quit") { NSApp.terminate(nil) }
+  }
+}
+
+struct Dashboard: View {
+  @ObservedObject var model: AppModel
+  @State private var tab = 0
+  var body: some View {
+    VStack(alignment: .leading, spacing: 22) {
+      HStack(spacing: 14) {
+        Image(systemName: "waveform").font(.system(size: 28, weight: .semibold))
+          .foregroundStyle(.white).frame(width: 54, height: 54)
+          .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 16))
+        VStack(alignment: .leading, spacing: 3) {
+          Text("VoiceCode").font(.system(size: 28, weight: .bold, design: .rounded))
+          Text("Speak naturally. Write anywhere.").foregroundStyle(.secondary)
+        }
+        Spacer()
+        Label("On-device", systemImage: "lock.shield").font(.callout).foregroundStyle(.secondary)
+      }
+      Picker("Page", selection: $tab) {
+        Text("Workspace").tag(0)
+        Text("Setup").tag(1)
+      }.pickerStyle(.segmented)
+      ScrollView {
+        if tab == 0 { workspace } else { setup }
+      }
+    }
+    .padding(28)
+    .background(Color(nsColor: .windowBackgroundColor))
+    .tint(.indigo)
+  }
+
+  private var workspace: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      card {
+        HStack {
+          Label(
+            model.phase.rawValue,
+            systemImage: model.phase == .recording ? "mic.fill" : "circle.fill"
+          )
+          .font(.headline).foregroundStyle(model.phase == .recording ? .red : .indigo)
+          Spacer()
+          Text("⌃ ⌥ Space").font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+        }
+        Text(model.message).foregroundStyle(model.isError ? Color.red : Color.secondary)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("statusMessage")
+        HStack {
+          Picker("Mode", selection: $model.mode) {
+            ForEach(VoiceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          }.pickerStyle(.segmented).frame(maxWidth: 260).disabled(model.busy)
+          Spacer()
+          Button(
+            model.phase == .recording ? "Finish recording" : "Record preview",
+            systemImage: model.phase == .recording ? "stop.fill" : "mic"
+          ) { model.toggle(deliver: false) }
+          .buttonStyle(.borderedProminent).disabled(model.busy && model.phase != .recording)
+        }
+        Text(
+          model.mode == .dictation
+            ? "Whisper transcribes your words. Use the shortcut in a chat, document, or text field to insert them."
+            : "Describe a Python script or edit. A local coding model uses your instruction and optional editor context."
+        )
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      .disabled(model.busy && model.phase != .recording)
+      card {
+        HStack {
+          Text("Destination & context").font(.headline)
+          Spacer()
+          Picker("Destination", selection: $model.destination) {
+            ForEach(Destination.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          }.labelsHidden().frame(width: 155)
+        }
+        Toggle("Include connected Neovim context", isOn: $model.settings.useContext)
+          .onChange(of: model.settings.useContext) { model.settings.save() }
+        if let context = model.context {
+          Label(context.file.isEmpty ? "Unnamed buffer" : context.file, systemImage: "doc.text")
+            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+          Text(
+            "Line \(context.row) · \(context.identifiers.count) identifiers · \(context.openFiles.count) open files"
+          )
+          .font(.caption).foregroundStyle(.secondary)
+        } else {
+          Text("Context is captured when recording starts. Connect a Neovim socket in Setup.")
+            .font(.callout).foregroundStyle(.secondary)
+        }
+        if model.destination == .neovim {
+          Text(
+            "Inserts literal text into the connected buffer. Changed buffers are never overwritten."
+          )
+          .font(.caption).foregroundStyle(.secondary)
+        }
+      }.disabled(model.busy)
+      card {
+        Text("Try an instruction").font(.headline)
+        TextField(
+          "Create a function that returns the even numbers from a list", text: $model.input,
+          axis: .vertical
+        )
+        .textFieldStyle(.roundedBorder).lineLimit(2...4).accessibilityIdentifier("instructionInput")
+        HStack {
+          Button("Generate preview", systemImage: "sparkles") { model.tryInstruction() }
+            .disabled(
+              model.busy || model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          Button("Import audio", systemImage: "waveform.badge.plus") { model.importAudio() }
+            .disabled(model.busy)
+          Spacer()
+          Text("⌃ ⌥ P switches mode").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      card {
+        HStack {
+          Text("Latest result").font(.headline)
+          Spacer()
+          Button("Copy", systemImage: "doc.on.doc") { model.copyResult() }.disabled(
+            model.result.isEmpty)
+        }
+        if !model.transcript.isEmpty, model.transcript != model.result {
+          Text("You said: \(model.transcript)").font(.callout).foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+        Text(
+          model.result.isEmpty ? "Your transcript or Python code will appear here." : model.result
+        )
+        .font(.system(.body, design: .monospaced))
+        .foregroundStyle(model.result.isEmpty ? .secondary : .primary)
+        .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading).textSelection(.enabled)
+        .accessibilityIdentifier("latestResult")
+      }
+    }.padding(2)
+  }
+
+  private var setup: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      card {
+        Text("1. Allow microphone & paste").font(.headline)
+        Text(
+          "Microphone access is requested on your first recording. Accessibility lets VoiceCode paste into your focused app. It never presses Return or sends a chat message."
+        )
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Button("Enable Accessibility") { model.requestAccessibility() }
+      }
+      card {
+        Text("2. Local models").font(.headline)
+        setting("Whisper executable", value: $model.settings.whisper)
+        setting("Whisper model (.bin)", value: $model.settings.model)
+        setting("Ollama address", value: $model.settings.ollama)
+        setting("Coding model", value: $model.settings.codingModel)
+        Text("Whisper handles speech. Ollama is only needed for Python mode. Both run on this Mac.")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+      card {
+        Text("3. Neovim (optional)").font(.headline)
+        setting("Neovim executable", value: $model.settings.nvim)
+        setting("Neovim socket", value: $model.settings.socket)
+        Text(
+          "In Neovim, run :call serverstart(expand('~/.cache/nvim/voicecode.sock')) after creating ~/.cache/nvim. The connected session supplies its active file, nearby code, selection, cursor, and identifiers."
+        )
+        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(
+          horizontal: false, vertical: true)
+        Button("Check connection") {
+          model.settings.save()
+          model.checkContext()
+        }.disabled(model.busy)
+      }
+      Button("Save settings") {
+        model.settings.save()
+        model.message = "Settings saved."
+        model.isError = false
+      }
+      .buttonStyle(.borderedProminent)
+      Text(model.message).foregroundStyle(model.isError ? .red : .secondary).textSelection(.enabled)
+    }.disabled(model.busy).padding(2)
+  }
+
+  private func setting(_ name: String, value: Binding<String>) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(name).font(.caption).foregroundStyle(.secondary)
+      TextField(name, text: value).textFieldStyle(.roundedBorder)
+    }
+  }
+
+  private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 12, content: content)
+      .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
+      .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.07)))
+  }
+}
+
+struct RecordingOverlay: View {
+  @ObservedObject var model: AppModel
+  var body: some View {
+    HStack(spacing: 14) {
+      Image(systemName: "waveform").font(.title2).foregroundStyle(.indigo)
+        .symbolEffect(.variableColor, isActive: model.phase == .recording)
+      VStack(alignment: .leading, spacing: 4) {
+        Text("\(model.phase.rawValue) · \(model.mode.rawValue)").font(.headline)
+        if model.phase == .recording {
+          ProgressView(value: model.level).tint(.indigo).frame(width: 155)
+        } else {
+          Text(model.targetName).font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if model.phase == .recording {
+        Button(action: model.cancelRecording) { Image(systemName: "xmark.circle.fill") }
+          .buttonStyle(.plain).help("Discard recording")
+      } else {
+        ProgressView().controlSize(.small)
+      }
+    }.padding(18).frame(width: 300, height: 80)
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+  }
+}

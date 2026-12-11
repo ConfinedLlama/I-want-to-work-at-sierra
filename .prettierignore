@@ -3,3 +3,5 @@ coverage/
 pnpm-lock.yaml
 .outbound/
 test/fixtures/
+apps/voice-code/.build/
+apps/voice-code/dist/

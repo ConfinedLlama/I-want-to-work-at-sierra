@@ -1,0 +1,17 @@
+name: VoiceCode
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/voice-code/**", ".github/workflows/voice-code.yml"]
+  pull_request:
+    paths: ["apps/voice-code/**", ".github/workflows/voice-code.yml"]
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install neovim
+      - run: bash apps/voice-code/scripts/check.sh

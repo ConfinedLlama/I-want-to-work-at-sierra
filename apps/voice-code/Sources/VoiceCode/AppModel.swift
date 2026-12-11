@@ -1,0 +1,329 @@
+import AVFoundation
+import AppKit
+import Carbon
+import SwiftUI
+import VoiceCore
+
+enum Phase: String {
+  case ready = "Ready"
+  case preparing = "Preparing"
+  case recording = "Listening"
+  case transcribing = "Transcribing"
+  case generating = "Writing Python"
+  case delivering = "Inserting"
+}
+enum Destination: String, CaseIterable {
+  case focusedApp = "Focused app"
+  case neovim = "Neovim"
+}
+
+@MainActor final class AppModel: ObservableObject {
+  @Published var mode: VoiceMode = .dictation
+  @Published var destination: Destination = .focusedApp
+  @Published var phase: Phase = .ready
+  @Published var settings = Settings.load()
+  @Published var transcript = ""
+  @Published var result = ""
+  @Published var message = "Press Control + Option + Space in any text field."
+  @Published var isError = false
+  @Published var context: EditorContext?
+  @Published var input = ""
+  @Published var seconds = 0
+  @Published var level: Float = 0
+  @Published var targetName = ""
+  private let recorder = Recorder()
+  private var timer: Timer?
+  private var hotKeys: [EventHotKeyRef] = []
+  private var handler: EventHandlerRef?
+  private var target: PasteTarget?
+  private var capturedSettings: Settings?
+  private var capturedMode: VoiceMode = .dictation
+  private var capturedDestination: Destination = .focusedApp
+  private var stopAfterPrepare = false
+  private var shouldDeliver = true
+  private var overlay: NSPanel?
+  var busy: Bool { phase != .ready }
+
+  func installShortcuts() {
+    let pointer = Unmanaged.passUnretained(self).toOpaque()
+    var event = EventTypeSpec(
+      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    let status = InstallEventHandler(
+      GetApplicationEventTarget(),
+      { _, event, pointer in
+        guard let pointer, let event else { return noErr }
+        var identifier = EventHotKeyID()
+        GetEventParameter(
+          event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+          MemoryLayout<EventHotKeyID>.size, nil, &identifier)
+        let id = identifier.id
+        let model = Unmanaged<AppModel>.fromOpaque(pointer).takeUnretainedValue()
+        Task { @MainActor in
+          if id == 1 { model.toggle() }
+          if id == 2, !model.busy { model.mode = model.mode == .dictation ? .python : .dictation }
+        }
+        return noErr
+      }, 1, &event, pointer, &handler)
+    guard status == noErr else {
+      fail(VoiceError.message("Could not register keyboard shortcuts."))
+      return
+    }
+    for (id, key) in [(UInt32(1), UInt32(kVK_Space)), (UInt32(2), UInt32(kVK_ANSI_P))] {
+      var ref: EventHotKeyRef?
+      let result = RegisterEventHotKey(
+        key, UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x564F_4943, id: id),
+        GetApplicationEventTarget(), 0, &ref)
+      if result == noErr, let ref {
+        hotKeys.append(ref)
+      } else {
+        fail(
+          VoiceError.message(
+            "Control + Option shortcut is already in use. Quit the conflicting app and reopen VoiceCode."
+          ))
+      }
+    }
+  }
+
+  func toggle(deliver: Bool = true) {
+    if phase == .recording {
+      finishRecording()
+      return
+    }
+    if phase == .preparing {
+      stopAfterPrepare = true
+      return
+    }
+    guard !busy else { return }
+    target = PasteTarget.capture()
+    targetName =
+      destination == .neovim ? "Connected Neovim" : (target?.app.localizedName ?? "Preview only")
+    capturedSettings = settings
+    capturedMode = mode
+    capturedDestination = destination
+    shouldDeliver = deliver
+    stopAfterPrepare = false
+    context = nil
+    transcript = ""
+    result = ""
+    phase = .preparing
+    isError = false
+    message = "Preparing microphone and context..."
+    Task { [self] in
+      do {
+        if settings.useContext || destination == .neovim {
+          context = try await Neovim.capture(settings: settings)
+        }
+        try await recorder.start()
+        phase = .recording
+        seconds = 0
+        ticks = 0
+        message = "Listening. Press the shortcut again to finish."
+        showOverlay()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+          Task { @MainActor in self?.tick() }
+        }
+        if stopAfterPrepare { finishRecording() }
+      } catch {
+        fail(error)
+        recorder.cleanup()
+      }
+    }
+  }
+
+  private var ticks = 0
+  private func tick() {
+    guard phase == .recording else { return }
+    ticks += 1
+    level = recorder.level
+    if ticks % 10 == 0 { seconds += 1 }
+    if seconds >= 120 { finishRecording() }
+  }
+
+  func cancelRecording() {
+    guard phase == .recording else { return }
+    timer?.invalidate()
+    recorder.cleanup()
+    phase = .ready
+    overlay?.orderOut(nil)
+    message = "Recording discarded."
+  }
+
+  private func finishRecording() {
+    timer?.invalidate()
+    guard let settings = capturedSettings else { return }
+    do {
+      let audio = try recorder.stop()
+      phase = .transcribing
+      message = "Transcribing locally with Whisper..."
+      Task {
+        defer {
+          recorder.cleanup()
+          phase = .ready
+          overlay?.orderOut(nil)
+        }
+        do {
+          transcript = try await Models.transcribe(
+            audio: audio, settings: settings, context: context)
+          try await generateAndDeliver(settings: settings, deliver: shouldDeliver)
+        } catch { fail(error) }
+      }
+    } catch {
+      fail(error)
+      recorder.cleanup()
+    }
+  }
+
+  func tryInstruction() {
+    guard !busy, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    capturedMode = mode
+    capturedDestination = destination
+    target = nil
+    targetName = "Preview only"
+    transcript = input
+    result = ""
+    context = nil
+    phase = .preparing
+    isError = false
+    let currentSettings = settings
+    Task {
+      defer { phase = .ready }
+      do {
+        if currentSettings.useContext || destination == .neovim {
+          context = try await Neovim.capture(settings: currentSettings)
+        }
+        try await generateAndDeliver(settings: currentSettings, deliver: false)
+      } catch { fail(error) }
+    }
+  }
+
+  func importAudio() {
+    guard !busy else { return }
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.audio]
+    guard panel.runModal() == .OK, let source = panel.url else { return }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    capturedMode = mode
+    capturedDestination = destination
+    target = nil
+    targetName = "Preview only"
+    result = ""
+    transcript = ""
+    context = nil
+    isError = false
+    phase = .transcribing
+    message = "Transcribing imported audio locally with Whisper..."
+    let currentSettings = settings
+    Task {
+      defer {
+        try? FileManager.default.removeItem(at: folder)
+        phase = .ready
+      }
+      do {
+        try FileManager.default.createDirectory(
+          at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let wav = folder.appendingPathComponent("input.wav")
+        _ = try await ShellFreeProcess.run(
+          executable: "/usr/bin/afconvert",
+          arguments: ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", source.path, wav.path])
+        if currentSettings.useContext || destination == .neovim {
+          context = try await Neovim.capture(settings: currentSettings)
+        }
+        transcript = try await Models.transcribe(
+          audio: wav, settings: currentSettings, context: context)
+        try await generateAndDeliver(settings: currentSettings, deliver: false)
+      } catch { fail(error) }
+    }
+  }
+
+  private func generateAndDeliver(settings: Settings, deliver: Bool) async throws {
+    if capturedMode == .python {
+      phase = .generating
+      message = "Turning your instruction into Python..."
+      let reply = try await Models.code(
+        instruction: transcript, settings: settings, context: context,
+        selectedText: target?.selectedText ?? "")
+      guard reply.clarification.isEmpty else {
+        message = reply.clarification
+        return
+      }
+      result = reply.code
+    } else {
+      result = transcript
+    }
+    guard deliver else {
+      message = "Ready to copy. Preview does not insert text."
+      return
+    }
+    phase = .delivering
+    if capturedDestination == .neovim, let context {
+      try await Neovim.insert(result, context: context, settings: settings)
+      message = "Inserted into Neovim. Undo with u."
+    } else if let target {
+      guard !target.isTerminal else {
+        throw VoiceError.message(
+          "For a terminal, choose the Neovim destination. The result is ready to copy.")
+      }
+      try await target.paste(result)
+      message =
+        "Paste sent to \(target.app.localizedName ?? "your app"). Result is also available here."
+    } else {
+      message = "Result ready. Use the shortcut from another app to paste there."
+    }
+  }
+
+  func copyResult() {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(result, forType: .string)
+    message = "Copied to clipboard."
+    isError = false
+  }
+
+  func requestAccessibility() {
+    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+    _ = AXIsProcessTrustedWithOptions(options)
+  }
+
+  func checkContext() {
+    guard !busy else { return }
+    phase = .preparing
+    Task {
+      defer { phase = .ready }
+      do {
+        context = try await Neovim.capture(settings: settings)
+        message =
+          "Connected to \(context?.file.isEmpty == false ? context!.file : "an unnamed buffer")."
+        isError = false
+      } catch {
+        context = nil
+        fail(error)
+      }
+    }
+  }
+
+  private func fail(_ error: Error) {
+    message = error.localizedDescription
+    isError = true
+    phase = .ready
+    overlay?.orderOut(nil)
+  }
+
+  private func showOverlay() {
+    if overlay == nil {
+      let panel = NSPanel(
+        contentRect: NSRect(x: 0, y: 0, width: 300, height: 80),
+        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+      panel.level = .floating
+      panel.isOpaque = false
+      panel.backgroundColor = .clear
+      panel.hasShadow = true
+      panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+      panel.contentView = NSHostingView(rootView: RecordingOverlay(model: self))
+      overlay = panel
+    }
+    if let screen = NSScreen.main {
+      overlay?.setFrameOrigin(
+        NSPoint(x: screen.visibleFrame.midX - 150, y: screen.visibleFrame.minY + 36))
+    }
+    overlay?.orderFrontRegardless()
+  }
+}

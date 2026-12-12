@@ -179,6 +179,10 @@ struct Dashboard: View {
   private var setup: some View {
     VStack(alignment: .leading, spacing: 18) {
       card {
+        SetupReadinessView(
+          settings: model.settings, mode: model.mode, destination: model.destination)
+      }
+      card {
         Text("1. Allow microphone & paste").font(.headline)
         Text(
           "Microphone access is requested on your first recording. Accessibility lets VoiceCode paste into your focused app. It never presses Return or sends a chat message."

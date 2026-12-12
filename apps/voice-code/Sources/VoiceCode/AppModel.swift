@@ -245,35 +245,39 @@ enum Destination: String, CaseIterable {
   }
 
   private func generateAndDeliver(settings: Settings, deliver: Bool) async throws {
-    if capturedMode == .python {
-      phase = .generating
-      message = "Turning your instruction into Python..."
-      let reply = try await Models.code(
-        instruction: transcript, settings: settings, context: context,
-        selectedText: target?.selectedText ?? "")
-      guard reply.clarification.isEmpty else {
-        message = reply.clarification
-        return
-      }
-      result = reply.code
-    } else {
-      result = transcript
-    }
-    guard deliver else {
+    let snapshotMode = capturedMode
+    let snapshotDestination = capturedDestination
+    let snapshotContext = context
+    let snapshotTarget = target
+    let output = try await PipelineCoordinator.run(
+      transcript: transcript, mode: snapshotMode, intent: deliver ? .insert : .preview,
+      generate: { instruction in
+        self.phase = .generating
+        self.message = "Turning your instruction into Python..."
+        return try await Models.code(
+          instruction: instruction, settings: settings, context: snapshotContext,
+          selectedText: snapshotTarget?.selectedText ?? "")
+      },
+      deliver: { text in
+        self.result = text
+        self.phase = .delivering
+        if snapshotDestination == .neovim, let snapshotContext {
+          try await Neovim.insert(text, context: snapshotContext, settings: settings)
+          self.message = "Inserted into Neovim. Undo with u."
+        } else if let snapshotTarget {
+          if let refusal = snapshotTarget.refusal { throw VoiceError.message(refusal.rawValue) }
+          try await snapshotTarget.paste(text)
+          self.message =
+            "Paste sent to \(snapshotTarget.app.localizedName ?? "your app"). Result is also available here."
+        } else {
+          self.message = "Result ready. Use the shortcut from another app to paste there."
+        }
+      })
+    result = output.text
+    if let clarification = output.clarification {
+      message = clarification
+    } else if !deliver {
       message = "Ready to copy. Preview does not insert text."
-      return
-    }
-    phase = .delivering
-    if capturedDestination == .neovim, let context {
-      try await Neovim.insert(result, context: context, settings: settings)
-      message = "Inserted into Neovim. Undo with u."
-    } else if let target {
-      if let refusal = target.refusal { throw VoiceError.message(refusal.rawValue) }
-      try await target.paste(result)
-      message =
-        "Paste sent to \(target.app.localizedName ?? "your app"). Result is also available here."
-    } else {
-      message = "Result ready. Use the shortcut from another app to paste there."
     }
   }
 

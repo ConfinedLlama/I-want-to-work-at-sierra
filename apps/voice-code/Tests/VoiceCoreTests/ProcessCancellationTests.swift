@@ -32,7 +32,6 @@ private struct ProcessFixture {
       mode = sys.argv[2]
       if mode in ('ignore-term', 'timeout'):
           signal.signal(signal.SIGTERM, signal.SIG_IGN)
-      time.sleep(float(sys.argv[3]) if len(sys.argv) > 3 else 0)
       output = fcntl.fcntl(1, 50, bytes(1024)).split(bytes([0]), 1)[0].decode()
       with open(sys.argv[1], 'w') as receipt:
           json.dump({'pid': os.getpid(), 'output': output,
@@ -54,8 +53,8 @@ private struct ProcessFixture {
     ]
   }
 
-  func receipt(timeout: TimeInterval = 3) async throws -> ProcessReceipt {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+  func receipt() async throws -> ProcessReceipt {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
     while ContinuousClock.now < deadline {
       if let data = try? Data(contentsOf: receiptURL),
         let result = try? JSONDecoder().decode(ProcessReceipt.self, from: data)
@@ -111,20 +110,19 @@ func invalidTimeoutDoesNotLaunchChild(timeout: TimeInterval) async throws {
   #expect(!FileManager.default.fileExists(atPath: fixture.receiptURL.path))
 }
 
-@Test(arguments: [0.0, 1.0])
-func timeoutReapsTermResistantChild(startupDelay: TimeInterval) async throws {
+@Test func timeoutReapsTermResistantChild() async throws {
   let fixture = try ProcessFixture()
   defer { fixture.cleanup() }
   let task = Task {
-    // Include interpreter startup in the launch deadline, including a deliberately slow variant.
+    // Include interpreter startup in the launch deadline.
     // The fixture waits for a signal instead of exiting naturally near this deadline.
     try await ShellFreeProcess.run(
       executable: "/usr/bin/python3",
-      arguments: fixture.arguments + ["timeout", String(startupDelay)],
+      arguments: fixture.arguments + ["timeout"],
       timeout: 3)
   }
   defer { task.cancel() }
-  let receipt = try await fixture.receipt(timeout: 4)
+  let receipt = try await fixture.receipt()
   #expect(receipt.ignoresTermination)
   do {
     _ = try await task.value

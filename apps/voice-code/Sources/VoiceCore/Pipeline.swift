@@ -69,7 +69,8 @@ public struct CodeReply: Codable, Sendable {
   public static func parse(_ data: Data) throws -> CodeReply {
     let reply = try JSONDecoder().decode(CodeReply.self, from: data)
     let hasCode = !reply.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let hasQuestion = !reply.clarification.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let clarification = reply.clarification.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasQuestion = !clarification.isEmpty
     guard hasCode != hasQuestion else {
       throw VoiceError.message(
         "The coding model returned an invalid answer. Try a more specific instruction.")
@@ -78,7 +79,7 @@ public struct CodeReply: Codable, Sendable {
       throw VoiceError.message(
         "The coding model returned Markdown instead of Python. Nothing was pasted.")
     }
-    return reply
+    return CodeReply(code: hasCode ? reply.code : "", clarification: clarification)
   }
 }
 

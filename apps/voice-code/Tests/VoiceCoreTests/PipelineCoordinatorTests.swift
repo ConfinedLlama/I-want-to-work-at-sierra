@@ -58,3 +58,14 @@ import Testing
   }
   await #expect(throws: CancellationError.self) { try await work.value }
 }
+
+@MainActor @Test func whitespaceClarificationCannotSuppressGeneratedCode() async throws {
+  var delivered: [String] = []
+  let output = try await PipelineCoordinator.run(
+    transcript: "increment count", mode: .python, intent: .insert,
+    generate: { _ in
+      try CodeReply.parse(Data(#"{"code":"count += 1\n","clarification":" \n\t "}"#.utf8))
+    }, deliver: { delivered.append($0) })
+  #expect(output.clarification == nil)
+  #expect(delivered == ["count += 1\n"])
+}

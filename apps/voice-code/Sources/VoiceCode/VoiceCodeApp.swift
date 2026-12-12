@@ -30,6 +30,9 @@ struct MenuContents: View {
     Text("\(model.mode.rawValue) · \(model.phase.rawValue)")
     Button(model.phase == .recording ? "Finish recording" : "Record") { model.toggle() }
       .disabled(model.busy && model.phase != .recording)
+    if model.canCancel {
+      Button("Cancel") { model.cancelOperation() }
+    }
     Picker("Mode", selection: $model.mode) {
       ForEach(VoiceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
     }.disabled(model.busy)
@@ -56,6 +59,11 @@ struct Dashboard: View {
           Text("Speak naturally. Write anywhere.").foregroundStyle(.secondary)
         }
         Spacer()
+        if model.canCancel {
+          Button("Cancel", systemImage: "xmark.circle") { model.cancelOperation() }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cancelOperation")
+        }
         Label("On-device", systemImage: "lock.shield").font(.callout).foregroundStyle(.secondary)
       }
       Picker("Page", selection: $tab) {
@@ -104,7 +112,6 @@ struct Dashboard: View {
         )
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
-      .disabled(model.busy && model.phase != .recording)
       card {
         HStack {
           Text("Destination & context").font(.headline)
@@ -144,6 +151,7 @@ struct Dashboard: View {
           axis: .vertical
         )
         .textFieldStyle(.roundedBorder).lineLimit(2...4).accessibilityIdentifier("instructionInput")
+        .disabled(model.busy)
         HStack {
           Button("Generate preview", systemImage: "sparkles") { model.tryInstruction() }
             .disabled(
@@ -252,9 +260,11 @@ struct RecordingOverlay: View {
           Text(model.targetName).font(.caption).foregroundStyle(.secondary)
         }
       }
-      if model.phase == .recording {
-        Button(action: model.cancelRecording) { Image(systemName: "xmark.circle.fill") }
-          .buttonStyle(.plain).help("Discard recording")
+      if model.canCancel {
+        Button(action: model.cancelOperation) { Image(systemName: "xmark.circle.fill") }
+          .buttonStyle(.plain)
+          .help(model.phase == .recording ? "Discard recording" : "Cancel operation")
+          .accessibilityLabel(model.phase == .recording ? "Discard recording" : "Cancel operation")
       } else {
         ProgressView().controlSize(.small)
       }

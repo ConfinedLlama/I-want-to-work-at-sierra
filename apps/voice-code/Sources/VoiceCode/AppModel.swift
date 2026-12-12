@@ -11,6 +11,7 @@ enum Phase: String {
   case transcribing = "Transcribing"
   case generating = "Writing Python"
   case delivering = "Inserting"
+  case cancelling = "Cancelling"
 }
 enum Destination: String, CaseIterable {
   case focusedApp = "Focused app"
@@ -43,7 +44,9 @@ enum Destination: String, CaseIterable {
   private var stopAfterPrepare = false
   private var shouldDeliver = true
   private var overlay: NSPanel?
+  private var operation: Task<Void, Never>?
   var busy: Bool { phase != .ready }
+  var canCancel: Bool { busy && phase != .delivering && phase != .cancelling }
 
   func installShortcuts() {
     let pointer = Unmanaged.passUnretained(self).toOpaque()
@@ -110,9 +113,10 @@ enum Destination: String, CaseIterable {
     phase = .preparing
     isError = false
     message = "Preparing microphone and context..."
-    Task { [self] in
+    let currentSettings = settings
+    operation = Task { [self] in
       do {
-        try await loadContext(settings: settings, destination: capturedDestination)
+        try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await recorder.start()
         phase = .recording
         seconds = 0
@@ -125,10 +129,12 @@ enum Destination: String, CaseIterable {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
           Task { @MainActor in self?.tick() }
         }
+        operation = nil
         if stopAfterPrepare { finishRecording() }
       } catch {
-        fail(error)
         recorder.cleanup()
+        operation = nil
+        fail(error)
       }
     }
   }
@@ -142,13 +148,19 @@ enum Destination: String, CaseIterable {
     if seconds >= 120 { finishRecording() }
   }
 
-  func cancelRecording() {
-    guard phase == .recording else { return }
-    timer?.invalidate()
-    recorder.cleanup()
-    phase = .ready
-    overlay?.orderOut(nil)
-    message = "Recording discarded."
+  func cancelOperation() {
+    guard canCancel else { return }
+    if phase == .recording {
+      timer?.invalidate()
+      recorder.cleanup()
+      phase = .ready
+      overlay?.orderOut(nil)
+      message = "Recording discarded."
+      return
+    }
+    phase = .cancelling
+    message = "Cancelling and cleaning up..."
+    operation?.cancel()
   }
 
   private func finishRecording() {
@@ -158,9 +170,10 @@ enum Destination: String, CaseIterable {
       let audio = try recorder.stop()
       phase = .transcribing
       message = "Transcribing locally with Whisper..."
-      Task {
+      operation = Task {
         defer {
           recorder.cleanup()
+          operation = nil
           phase = .ready
           overlay?.orderOut(nil)
         }
@@ -189,8 +202,11 @@ enum Destination: String, CaseIterable {
     phase = .preparing
     isError = false
     let currentSettings = settings
-    Task {
-      defer { phase = .ready }
+    operation = Task {
+      defer {
+        operation = nil
+        phase = .ready
+      }
       do {
         try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await generateAndDeliver(settings: currentSettings, deliver: false)
@@ -216,9 +232,10 @@ enum Destination: String, CaseIterable {
     phase = .transcribing
     message = "Transcribing imported audio locally with Whisper..."
     let currentSettings = settings
-    Task {
+    operation = Task {
       defer {
         try? FileManager.default.removeItem(at: folder)
+        operation = nil
         phase = .ready
       }
       do {
@@ -296,10 +313,15 @@ enum Destination: String, CaseIterable {
   func checkContext() {
     guard !busy else { return }
     phase = .preparing
-    Task {
-      defer { phase = .ready }
+    operation = Task {
+      defer {
+        operation = nil
+        phase = .ready
+      }
       do {
-        context = try await Neovim.capture(settings: settings)
+        let snapshot = try await Neovim.capture(settings: settings)
+        try Task.checkCancellation()
+        context = snapshot
         contextNotice = nil
         message =
           "Connected to \(context?.file.isEmpty == false ? context!.file : "an unnamed buffer")."
@@ -312,8 +334,9 @@ enum Destination: String, CaseIterable {
   }
 
   private func fail(_ error: Error) {
-    message = error.localizedDescription
-    isError = true
+    let cancelled = error is CancellationError || Task.isCancelled
+    message = cancelled ? "Cancelled. Nothing was inserted." : error.localizedDescription
+    isError = !cancelled
     phase = .ready
     overlay?.orderOut(nil)
   }

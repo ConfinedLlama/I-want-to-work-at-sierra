@@ -57,15 +57,22 @@ public enum ContextLoader {
   public static func load(
     _ need: ContextNeed, capture: @Sendable () async throws -> EditorContext
   ) async throws -> ContextOutcome {
+    try Task.checkCancellation()
     switch need {
     case .none:
       return ContextOutcome(context: nil, notice: nil)
     case .required:
-      return ContextOutcome(context: try await capture(), notice: nil)
+      let context = try await capture()
+      try Task.checkCancellation()
+      return ContextOutcome(context: context, notice: nil)
     case .optional:
       do {
-        return ContextOutcome(context: try await capture(), notice: nil)
+        let context = try await capture()
+        try Task.checkCancellation()
+        return ContextOutcome(context: context, notice: nil)
       } catch {
+        try Task.checkCancellation()
+        if error is CancellationError { throw error }
         return ContextOutcome(
           context: nil,
           notice:

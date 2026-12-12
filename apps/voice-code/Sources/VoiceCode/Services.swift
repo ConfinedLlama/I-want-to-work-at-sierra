@@ -102,10 +102,12 @@ enum Models {
     defer { session.invalidateAndCancel() }
     let (data, response): (Data, URLResponse)
     do { (data, response) = try await session.data(for: request) } catch {
+      try Task.checkCancellation()
       throw VoiceError.message(
         "Cannot reach the local coding model. Run ollama serve, then ollama pull \(settings.codingModel). \(error.localizedDescription)"
       )
     }
+    try Task.checkCancellation()
     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
       throw VoiceError.message(
         "Ollama could not generate code. Check that \(settings.codingModel) is installed. \(String(decoding: data.prefix(500), as: UTF8.self))"
@@ -163,7 +165,12 @@ enum Neovim {
   }
 
   func start() async throws {
-    guard await AVCaptureDevice.requestAccess(for: .audio) else {
+    try Task.checkCancellation()
+    let allowed: Bool = try await CancellableCallback.wait { callback in
+      AVCaptureDevice.requestAccess(for: .audio, completionHandler: callback)
+    }
+    try Task.checkCancellation()
+    guard allowed else {
       throw VoiceError.message(
         "Enable VoiceCode in System Settings > Privacy & Security > Microphone, then try again.")
     }

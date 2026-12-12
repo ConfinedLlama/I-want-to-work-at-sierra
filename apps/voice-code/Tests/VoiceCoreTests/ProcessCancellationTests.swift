@@ -7,6 +7,7 @@ import Testing
 private struct ProcessReceipt: Decodable {
   let pid: Int32
   let output: String
+  let ignoresTermination: Bool
 }
 
 private struct ProcessFixture {
@@ -29,11 +30,18 @@ private struct ProcessFixture {
       """
       import fcntl, json, os, signal, sys, time
       mode = sys.argv[2]
-      if mode == 'ignore-term':
+      if mode in ('ignore-term', 'timeout'):
           signal.signal(signal.SIGTERM, signal.SIG_IGN)
+      time.sleep(float(sys.argv[3]) if len(sys.argv) > 3 else 0)
       output = fcntl.fcntl(1, 50, bytes(1024)).split(bytes([0]), 1)[0].decode()
       with open(sys.argv[1], 'w') as receipt:
-          json.dump({'pid': os.getpid(), 'output': output}, receipt)
+          json.dump({'pid': os.getpid(), 'output': output,
+                     'ignoresTermination': signal.getsignal(signal.SIGTERM) == signal.SIG_IGN}, receipt)
+      if mode == 'timeout':
+          # A broken parent timeout still fails within a bounded interval.
+          signal.alarm(8)
+          signal.pause()
+          sys.exit(9)
       if mode == 'failure':
           sys.stderr.write('fixture failure')
           sys.exit(7)
@@ -46,8 +54,8 @@ private struct ProcessFixture {
     ]
   }
 
-  func receipt() async throws -> ProcessReceipt {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+  func receipt(timeout: TimeInterval = 3) async throws -> ProcessReceipt {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
     while ContinuousClock.now < deadline {
       if let data = try? Data(contentsOf: receiptURL),
         let result = try? JSONDecoder().decode(ProcessReceipt.self, from: data)
@@ -103,17 +111,34 @@ func invalidTimeoutDoesNotLaunchChild(timeout: TimeInterval) async throws {
   #expect(!FileManager.default.fileExists(atPath: fixture.receiptURL.path))
 }
 
-@Test func timeoutReapsTermResistantChild() async throws {
+@Test(arguments: [0.0, 1.0])
+func timeoutReapsTermResistantChild(startupDelay: TimeInterval) async throws {
   let fixture = try ProcessFixture()
   defer { fixture.cleanup() }
   let task = Task {
+    // Include interpreter startup in the launch deadline, including a deliberately slow variant.
+    // The fixture waits for a signal instead of exiting naturally near this deadline.
     try await ShellFreeProcess.run(
-      executable: "/usr/bin/python3", arguments: fixture.arguments + ["ignore-term"], timeout: 0.5)
+      executable: "/usr/bin/python3",
+      arguments: fixture.arguments + ["timeout", String(startupDelay)],
+      timeout: 3)
   }
-  let receipt = try await fixture.receipt()
-  await #expect(throws: VoiceError.self) { try await task.value }
+  defer { task.cancel() }
+  let receipt = try await fixture.receipt(timeout: 4)
+  #expect(receipt.ignoresTermination)
+  do {
+    _ = try await task.value
+    Issue.record("The blocked child must time out instead of succeeding")
+  } catch let error as VoiceError {
+    #expect(
+      error.localizedDescription
+        == "The operation timed out. Check the model and connection, then retry.")
+  }
   #expect(kill(receipt.pid, 0) == -1 && errno == ESRCH)
   #expect(!FileManager.default.fileExists(atPath: receipt.output))
+  #expect(
+    !FileManager.default.fileExists(
+      atPath: URL(fileURLWithPath: receipt.output).deletingLastPathComponent().path))
 }
 
 @Test func largeOutputDoesNotDeadlockAndFailureKeepsDiagnostics() async throws {

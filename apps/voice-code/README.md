@@ -60,12 +60,18 @@ It checks file accessibility and installed model metadata; transcription, genera
 **Control + Option + P** switches modes while idle.
 Recordings stop automatically after two minutes.
 The floating recording indicator has a discard button.
+During preparation, transcription, or Python generation, use **Cancel** in the window, menu bar, or floating indicator to stop the operation.
+**Escape** cancels while the VoiceCode window is focused.
+Cancellation waits for a running command to exit and removes its temporary output before returning to Ready.
+It is unavailable once insertion has started.
+Cancelling a first recording stops VoiceCode waiting for permission, but a macOS permission dialog may still need to be dismissed separately.
 The first recording may take longer while macOS requests permission and Whisper loads its weights.
 This version uses tap-to-start/tap-to-stop; it does not implement a hold-to-record gesture.
 
 Dictation inserts the transcript without asking an LLM to rewrite it.
 Python mode turns an instruction such as "create a function that returns the even numbers from a list" into Python code.
 If the model asks a clarification, it appears in VoiceCode and nothing is inserted.
+Whitespace around a clarification is ignored, while generated Python indentation is preserved.
 Use **Try an instruction** or **Import audio** to preview output without pasting it into another app.
 
 VoiceCode sends the standard paste shortcut; it does not press Return to send a chat message.

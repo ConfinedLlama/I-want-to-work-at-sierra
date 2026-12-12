@@ -25,22 +25,30 @@ function M.capture()
     end
   end
   local mode = vim.api.nvim_get_mode().mode
-  local selection = ""
+  local selection, selection_state = "", nil
   if mode == "v" or mode == "V" then
     local anchor = vim.fn.getpos("v")
+    local endpoint = vim.fn.getpos(".")
     local a, b = anchor[2], cursor[1]
     if a > b then a, b = b, a end
-    if b - a > 200 then error("Select at most 200 lines") end
-    -- Keep complete boundary lines so Python indentation and names stay visible.
-    selection = table.concat(vim.api.nvim_buf_get_lines(buf, a - 1, b, false), "\n")
+    if b - a + 1 > 200 then error("Select at most 200 lines") end
+    if vim.fn.exists("*getregion") ~= 1 then
+      error("Update Neovim to capture Visual selections, or use Normal or Insert mode")
+    end
+    -- Let Neovim resolve byte columns, Unicode, reversed and exclusive selections.
+    selection = table.concat(vim.fn.getregion(anchor, endpoint, { type = mode }), "\n")
+    if mode == "V" then selection = selection .. "\n" end
     if #selection > 24000 then error("Selection is too large") end
+    -- Text alone cannot identify an anchor change, especially in linewise mode.
+    -- Encode a stable array as a string so the app can round-trip it unchanged.
+    selection_state = vim.json.encode({ anchor, endpoint, vim.o.selection, vim.wo.virtualedit })
   end
   return {
     file = vim.api.nvim_buf_get_name(buf), filetype = vim.bo[buf].filetype,
     buffer = buf, window = vim.api.nvim_get_current_win(),
     changedtick = vim.api.nvim_buf_get_changedtick(buf),
     row = cursor[1], column = cursor[2], mode = mode,
-    startLine = first + 1, code = code, selection = selection,
+    startLine = first + 1, code = code, selection = selection, selectionState = selection_state,
     identifiers = identifiers, openFiles = files,
   }
 end
@@ -48,7 +56,7 @@ end
 function M.apply(path)
   local payload = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   local before, now = payload.context, M.capture()
-  for _, key in ipairs({ "buffer", "window", "changedtick", "row", "column", "mode", "selection" }) do
+  for _, key in ipairs({ "buffer", "window", "changedtick", "row", "column", "mode", "selection", "selectionState" }) do
     if before[key] ~= now[key] then
       error("Neovim changed while generating. Output is available in VoiceCode; nothing was inserted.")
     end

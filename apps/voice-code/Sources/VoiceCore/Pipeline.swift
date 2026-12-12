@@ -17,6 +17,7 @@ public struct EditorContext: Codable, Sendable, Equatable {
   public let startLine: Int
   public let code: String
   public let selection: String
+  public var selectionState: String? = nil
   public let identifiers: [String]
   public let openFiles: [String]
 }

@@ -99,7 +99,7 @@ Terminal windows are not automatically pasted into because multiline generated c
 The context contains:
 
 - The active buffer's file path and language.
-- Cursor position, editor mode, selection boundary lines, and buffer revision.
+- Cursor position, editor mode, exact selected text and endpoints, and buffer revision.
 - Up to 201 lines around the cursor, capped at 24 KB.
 - Up to 200 nearby identifier tokens and 30 loaded file names.
 
@@ -111,6 +111,7 @@ Syntax and semantic correctness still depend on the coding model.
 
 Neovim insertion supports Normal, Insert, characterwise Visual, and linewise Visual modes through `nvim_paste`.
 The bridge refuses insertion if the buffer, window, revision, cursor, mode, or selection has changed since recording began.
+Visual selection capture requires Neovim's `getregion` function; older versions can still use Normal and Insert modes.
 It inserts literal text, keeps normal undo behavior, and never saves or executes the generated code.
 No changes to `init.lua` or plugin installation are necessary.
 

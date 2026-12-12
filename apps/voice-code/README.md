@@ -39,6 +39,9 @@ curl --fail --location --output "$HOME/Library/Application Support/VoiceCode/ggm
 
 On Intel Macs, set the Whisper and Neovim executable paths to `/usr/local/bin/whisper-cli` and `/usr/local/bin/nvim` in Setup.
 On Apple Silicon, the defaults use `/opt/homebrew/bin`.
+The executable and Whisper model fields have **Browse** buttons for selecting files without typing their paths.
+All local path fields, including the Neovim socket, accept `~/` for your home directory and preserve spaces.
+Do not add shell quotes or variables such as `$HOME`; paths are passed directly without a shell.
 
 Use **Setup > Check setup** to check the current executable and model paths, microphone and Accessibility permission status, and any requested Neovim connection.
 In Python mode, it also checks the local Ollama server and whether the selected coding model is installed.

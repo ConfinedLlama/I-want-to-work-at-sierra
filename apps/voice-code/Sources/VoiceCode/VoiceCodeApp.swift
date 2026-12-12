@@ -200,16 +200,18 @@ struct Dashboard: View {
       }
       card {
         Text("2. Local models").font(.headline)
-        setting("Whisper executable", value: $model.settings.whisper)
-        setting("Whisper model (.bin)", value: $model.settings.model)
+        PathSetting(title: "Whisper executable", value: $model.settings.whisper)
+        PathSetting(title: "Whisper model (.bin)", value: $model.settings.model)
         setting("Ollama address", value: $model.settings.ollama)
         setting("Coding model", value: $model.settings.codingModel)
-        Text("Whisper handles speech. Ollama is only needed for Python mode. Both run on this Mac.")
-          .font(.callout).foregroundStyle(.secondary)
+        Text(
+          "Choose files with Browse or enter a path. Paths may start with ~/. Ollama is only needed for Python mode."
+        )
+        .font(.callout).foregroundStyle(.secondary)
       }
       card {
         Text("3. Neovim (optional)").font(.headline)
-        setting("Neovim executable", value: $model.settings.nvim)
+        PathSetting(title: "Neovim executable", value: $model.settings.nvim)
         setting("Neovim socket", value: $model.settings.socket)
         Text(
           "In Neovim, run :call serverstart(expand('~/.cache/nvim/voicecode.sock')) after creating ~/.cache/nvim. The connected session supplies its active file, nearby code, selection, cursor, and identifiers."

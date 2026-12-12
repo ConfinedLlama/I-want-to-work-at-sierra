@@ -12,6 +12,11 @@ struct Settings: Sendable {
   var socket: String
   var useContext: Bool
 
+  var whisperPath: String { ConfiguredPath.resolve(whisper) }
+  var modelPath: String { ConfiguredPath.resolve(model) }
+  var neovimPath: String { ConfiguredPath.resolve(nvim) }
+  var socketPath: String { ConfiguredPath.resolve(socket) }
+
   @MainActor static func load() -> Settings {
     let defaults = UserDefaults.standard
     let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -47,12 +52,12 @@ enum Models {
   static func transcribe(audio: URL, settings: Settings, context: EditorContext?) async throws
     -> String
   {
-    guard FileManager.default.isExecutableFile(atPath: settings.whisper) else {
+    guard FileManager.default.isExecutableFile(atPath: settings.whisperPath) else {
       throw VoiceError.message(
         "Whisper is missing. Install with brew install whisper.cpp, then set its executable path in Settings."
       )
     }
-    guard FileManager.default.fileExists(atPath: settings.model) else {
+    guard FileManager.default.fileExists(atPath: settings.modelPath) else {
       throw VoiceError.message(
         "Choose a whisper.cpp .bin model in Settings. See the setup guide for the download command."
       )
@@ -60,12 +65,13 @@ enum Models {
     let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
     defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
     var args = [
-      "-m", settings.model, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
+      "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
     ]
     if let context, !context.identifiers.isEmpty {
       args += ["--prompt", context.identifiers.prefix(60).joined(separator: ", ")]
     }
-    _ = try await ShellFreeProcess.run(executable: settings.whisper, arguments: args, timeout: 180)
+    _ = try await ShellFreeProcess.run(
+      executable: settings.whisperPath, arguments: args, timeout: 180)
     let transcript = try String(contentsOfFile: output + ".txt", encoding: .utf8)
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard !transcript.isEmpty, transcript != "[BLANK_AUDIO]" else {
@@ -128,8 +134,8 @@ enum Neovim {
   private static func evaluate(_ lua: String, settings: Settings) async throws -> String {
     let expression = LuaExpression.vim(lua)
     return try await ShellFreeProcess.run(
-      executable: settings.nvim,
-      arguments: ["--server", settings.socket, "--remote-expr", expression], timeout: 5)
+      executable: settings.neovimPath,
+      arguments: ["--server", settings.socketPath, "--remote-expr", expression], timeout: 5)
   }
 
   static func capture(settings: Settings) async throws -> EditorContext {

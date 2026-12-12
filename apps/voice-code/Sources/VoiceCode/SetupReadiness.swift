@@ -8,21 +8,21 @@ import VoiceCore
     -> [ReadinessItem]
   {
     try Task.checkCancellation()
-    let whisperReady = FileReadiness.check(path: settings.whisper, requirement: .executable)
-    let modelReady = FileReadiness.check(path: settings.model, requirement: .model)
+    let whisperReady = FileReadiness.check(path: settings.whisperPath, requirement: .executable)
+    let modelReady = FileReadiness.check(path: settings.modelPath, requirement: .model)
     var items: [ReadinessItem] = [
       ReadinessItem(
         id: "whisper", title: "Whisper executable",
         status: whisperReady ? .ready : .attention,
         detail: whisperReady
           ? "The selected executable is readable and runnable."
-          : "Choose the full path to whisper-cli, or install whisper.cpp with Homebrew."),
+          : "Choose whisper-cli with Browse, or install whisper.cpp with Homebrew."),
       ReadinessItem(
         id: "model", title: "Whisper model",
         status: modelReady ? .ready : .attention,
         detail: modelReady
           ? "The selected model file is readable and nonempty. Model loading is checked during transcription."
-          : "Choose a readable, nonempty whisper.cpp .bin model file using its full path."),
+          : "Choose a readable, nonempty whisper.cpp .bin model file with Browse."),
     ]
     let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
     items.append(
@@ -56,11 +56,11 @@ import VoiceCore
           id: "neovim", title: "Neovim connection", status: .notRequired,
           detail:
             "Not requested. Enable editor context or choose the Neovim destination to check it."))
-    } else if !FileReadiness.check(path: settings.nvim, requirement: .executable) {
+    } else if !FileReadiness.check(path: settings.neovimPath, requirement: .executable) {
       items.append(
         ReadinessItem(
           id: "neovim", title: "Neovim connection", status: .attention,
-          detail: "Choose the full path to the Neovim executable. " + contextRequirement(need)))
+          detail: "Choose the Neovim executable with Browse. " + contextRequirement(need)))
     } else {
       do {
         _ = try await Neovim.capture(settings: settings)

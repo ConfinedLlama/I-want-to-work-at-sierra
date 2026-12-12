@@ -27,6 +27,7 @@ public enum FileRequirement: Sendable {
 
 public enum FileReadiness {
   public static func check(path: String, requirement: FileRequirement) -> Bool {
+    let path = ConfiguredPath.resolve(path)
     guard path.hasPrefix("/") else { return false }
     let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
     guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),

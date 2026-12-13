@@ -33,6 +33,8 @@ enum Destination: String, CaseIterable {
   @Published var context: EditorContext?
   @Published var contextNotice: String?
   @Published var input = ""
+  @Published private(set) var pendingQuestion: PythonQuestion?
+  @Published var answer = ""
   @Published var seconds = 0
   @Published var level: Float = 0
   @Published var targetName = ""
@@ -113,6 +115,7 @@ enum Destination: String, CaseIterable {
       return
     }
     guard !busy else { return }
+    clearQuestion()
     target = deliver && destination == .focusedApp ? captureTarget() : nil
     if deliver && destination == .neovim {
       targetName = "Connected Neovim"
@@ -212,6 +215,7 @@ enum Destination: String, CaseIterable {
 
   func tryInstruction() {
     guard !busy, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    clearQuestion()
     capturedMode = mode
     capturedDestination = destination
     target = nil
@@ -240,6 +244,8 @@ enum Destination: String, CaseIterable {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.audio]
     guard panel.runModal() == .OK, let source = panel.url else { return }
+    guard !busy else { return }
+    clearQuestion()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     capturedMode = mode
     capturedDestination = destination
@@ -313,9 +319,64 @@ enum Destination: String, CaseIterable {
       })
     result = output.text
     if let clarification = output.clarification {
-      message = clarification
+      pendingQuestion = PythonQuestion(
+        instruction: transcript, settings: settings, context: snapshotContext,
+        selectedText: snapshotTarget?.selectedText ?? "", question: clarification)
+      message = "Answer the question in VoiceCode to preview your Python."
     } else if !deliver {
       message = "Ready to copy. Preview does not insert text."
+    }
+  }
+
+  private func clearQuestion() {
+    pendingQuestion = nil
+    answer = ""
+  }
+
+  func dismissQuestion() {
+    guard !busy else { return }
+    clearQuestion()
+    message = "Question dismissed. Nothing was inserted."
+    isError = false
+  }
+
+  func answerQuestion() {
+    guard !busy, let original = pendingQuestion else { return }
+    let reply = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !reply.isEmpty else { return }
+    guard reply.utf8.count <= 2048 else {
+      message = "Shorten your answer to 2,048 bytes or fewer."
+      isError = true
+      return
+    }
+    phase = .generating
+    message = "Updating the Python preview..."
+    isError = false
+    operation = Task {
+      defer {
+        operation = nil
+        phase = .ready
+      }
+      do {
+        // The user is now in VoiceCode. Never paste into the previous field or editor.
+        var next = original
+        let output = try await next.respond(reply)
+        try Task.checkCancellation()
+        context = original.context
+        transcript = original.instruction
+        targetName = "Preview only"
+        clearQuestion()
+        if output.clarification.isEmpty {
+          result = output.code
+          message = "Ready to copy. Preview does not insert text."
+        } else if next.history.count < 3 {
+          pendingQuestion = next
+          message = "One more detail is needed."
+        } else {
+          message = "The model still needs more detail. Try a new instruction with the exact names."
+          isError = true
+        }
+      } catch { fail(error) }
     }
   }
 

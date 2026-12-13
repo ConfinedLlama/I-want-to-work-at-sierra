@@ -141,7 +141,7 @@ final class ReadinessHTTPFixture: @unchecked Sendable {
   private let listener: NWListener
   private let queue = DispatchQueue(label: "voicecode.readiness.fixture")
   private let lock = NSLock()
-  private let response: Data
+  private let responses: [Data]
   private let delay: TimeInterval
   private var capturedRequests: [String] = []
   private var connections: [NWConnection] = []
@@ -150,7 +150,8 @@ final class ReadinessHTTPFixture: @unchecked Sendable {
   var requests: [String] { lock.withLock { capturedRequests } }
 
   private init(
-    body: String, status: Int, headers: [String: String], includeLength: Bool, delay: TimeInterval
+    body: String, status: Int, headers: [String: String], includeLength: Bool, delay: TimeInterval,
+    nextBodies: [String]
   )
     throws
   {
@@ -158,10 +159,13 @@ final class ReadinessHTTPFixture: @unchecked Sendable {
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     listener = try NWListener(using: parameters)
     self.delay = delay
-    var head = "HTTP/1.1 \(status) Test\r\nConnection: close\r\nContent-Type: application/json\r\n"
-    if includeLength { head += "Content-Length: \(body.utf8.count)\r\n" }
-    for (key, value) in headers { head += "\(key): \(value)\r\n" }
-    response = Data((head + "\r\n" + body).utf8)
+    responses = ([body] + nextBodies).map { content in
+      var head =
+        "HTTP/1.1 \(status) Test\r\nConnection: close\r\nContent-Type: application/json\r\n"
+      if includeLength { head += "Content-Length: \(content.utf8.count)\r\n" }
+      for (key, value) in headers { head += "\(key): \(value)\r\n" }
+      return Data((head + "\r\n" + content).utf8)
+    }
     listener.newConnectionHandler = { [weak self] connection in
       guard let self else {
         connection.cancel()
@@ -175,10 +179,11 @@ final class ReadinessHTTPFixture: @unchecked Sendable {
 
   static func start(
     body: String, status: Int = 200, headers: [String: String] = [:], includeLength: Bool = true,
-    delay: TimeInterval = 0
+    delay: TimeInterval = 0, nextBodies: [String] = []
   ) async throws -> ReadinessHTTPFixture {
     let fixture = try ReadinessHTTPFixture(
-      body: body, status: status, headers: headers, includeLength: includeLength, delay: delay)
+      body: body, status: status, headers: headers, includeLength: includeLength, delay: delay,
+      nextBodies: nextBodies)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       fixture.listener.stateUpdateHandler = { state in
         switch state {
@@ -210,10 +215,14 @@ final class ReadinessHTTPFixture: @unchecked Sendable {
         request.count - boundary.upperBound >= Self.contentLength(head),
         let text = String(data: request, encoding: .utf8)
       {
-        self.lock.withLock { self.capturedRequests.append(text) }
+        let response = self.lock.withLock {
+          let index = min(self.capturedRequests.count, self.responses.count - 1)
+          self.capturedRequests.append(text)
+          return self.responses[index]
+        }
         self.queue.asyncAfter(deadline: .now() + self.delay) {
           connection.send(
-            content: self.response, completion: .contentProcessed { _ in connection.cancel() })
+            content: response, completion: .contentProcessed { _ in connection.cancel() })
         }
       } else if error == nil && !done && request.count < 512 * 1024 {
         self.receive(connection, collected: request)

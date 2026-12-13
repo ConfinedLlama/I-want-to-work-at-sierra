@@ -78,14 +78,17 @@ enum Models {
   }
 
   static func code(
-    instruction: String, settings: Settings, context: EditorContext?, selectedText: String
+    instruction: String, settings: Settings, context: EditorContext?, selectedText: String,
+    clarifications: [ClarificationTurn] = []
   ) async throws -> CodeReply {
+    try Task.checkCancellation()
     var request = URLRequest(url: try LocalEndpoint.chatURL(settings.ollama))
     request.httpMethod = "POST"
     request.timeoutInterval = 180
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     let user = try CodingPrompt.user(
-      instruction: instruction, context: context, selectedText: selectedText)
+      instruction: instruction, context: context, selectedText: selectedText,
+      clarifications: clarifications)
     request.httpBody = try JSONSerialization.data(withJSONObject: [
       "model": settings.codingModel,
       "stream": false,

@@ -69,7 +69,7 @@ struct Dashboard: View {
       Picker("Page", selection: $tab) {
         Text("Workspace").tag(0)
         Text("Setup").tag(1)
-      }.pickerStyle(.segmented)
+      }.pickerStyle(.segmented).labelsHidden()
       ScrollView {
         if tab == 0 { workspace } else { setup }
       }
@@ -103,7 +103,7 @@ struct Dashboard: View {
         HStack {
           Picker("Mode", selection: $model.mode) {
             ForEach(VoiceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-          }.pickerStyle(.segmented).frame(maxWidth: 260).disabled(model.busy)
+          }.pickerStyle(.segmented).frame(maxWidth: 260, alignment: .leading).disabled(model.busy)
           Spacer()
           Button(
             model.phase == .recording ? "Finish recording" : "Record preview",
@@ -117,6 +117,34 @@ struct Dashboard: View {
             : "Describe a Python script or edit. A local coding model uses your instruction and optional editor context."
         )
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      if let pending = model.pendingQuestion {
+        card {
+          Label("Clarify your Python request", systemImage: "questionmark.bubble").font(.headline)
+          Text(pending.instruction).lineLimit(2).foregroundStyle(.secondary)
+            .textSelection(.enabled)
+          if let snapshot = pending.context {
+            Label(
+              "\(snapshot.file.isEmpty ? "Unnamed buffer" : snapshot.file) · Line \(snapshot.row)",
+              systemImage: "doc.text"
+            )
+            .font(.system(.caption, design: .monospaced))
+            .lineLimit(1).truncationMode(.middle).help(snapshot.file)
+          }
+          Text(pending.question).textSelection(.enabled).fixedSize(
+            horizontal: false, vertical: true)
+          TextField("Your answer", text: $model.answer)
+            .textFieldStyle(.roundedBorder).accessibilityIdentifier("clarificationAnswer")
+            .onSubmit { model.answerQuestion() }
+          HStack {
+            Button("Update preview", systemImage: "sparkles") { model.answerQuestion() }
+              .buttonStyle(.borderedProminent)
+              .disabled(model.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Dismiss") { model.dismissQuestion() }
+          }
+          Text("Uses the original instruction and context. The reply stays here for you to copy.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.disabled(model.busy)
       }
       card {
         HStack {

@@ -62,22 +62,19 @@ enum Models {
         "Choose a whisper.cpp .bin model in Settings. See the setup guide for the download command."
       )
     }
-    let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
-    defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
-    var args = [
-      "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
-    ]
-    if let context, !context.identifiers.isEmpty {
-      args += ["--prompt", context.identifiers.prefix(60).joined(separator: ", ")]
+    return try await SpeechInput.transcribe(audio: audio) {
+      let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
+      defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
+      var args = [
+        "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
+      ]
+      if let context, !context.identifiers.isEmpty {
+        args += ["--prompt", context.identifiers.prefix(60).joined(separator: ", ")]
+      }
+      _ = try await ShellFreeProcess.run(
+        executable: settings.whisperPath, arguments: args, timeout: 180)
+      return try String(contentsOfFile: output + ".txt", encoding: .utf8)
     }
-    _ = try await ShellFreeProcess.run(
-      executable: settings.whisperPath, arguments: args, timeout: 180)
-    let transcript = try String(contentsOfFile: output + ".txt", encoding: .utf8)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !transcript.isEmpty, transcript != "[BLANK_AUDIO]" else {
-      throw VoiceError.message("No speech detected. Try again closer to the microphone.")
-    }
-    return transcript
   }
 
   static func code(

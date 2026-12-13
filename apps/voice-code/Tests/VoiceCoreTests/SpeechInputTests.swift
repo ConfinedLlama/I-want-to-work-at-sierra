@@ -1,0 +1,83 @@
+import AVFoundation
+import Foundation
+import Testing
+
+@testable import VoiceCore
+
+// Recorder and the import converter both produce 16-bit, 16 kHz mono PCM.
+private func recording(_ samples: [Int16]) throws -> URL {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+    UUID().uuidString + ".wav")
+  let format = try #require(
+    AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)
+  )
+  let file = try AVAudioFile(
+    forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: false)
+  if !samples.isEmpty {
+    let buffer = try #require(
+      AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)))
+    buffer.frameLength = buffer.frameCapacity
+    let channel = try #require(buffer.int16ChannelData?[0])
+    channel.update(from: samples, count: samples.count)
+    try file.write(from: buffer)
+  }
+  return url
+}
+
+private enum SilentFixture: CaseIterable {
+  case empty, digitalSilence, nearSilence, offset, click
+
+  var samples: [Int16] {
+    switch self {
+    case .empty: []
+    case .digitalSilence: Array(repeating: 0, count: 32000)
+    case .nearSilence: (0..<32000).map { $0.isMultiple(of: 2) ? 2 : -2 }
+    case .offset: Array(repeating: 200, count: 32000)
+    case .click: Array(repeating: 0, count: 16000) + [32000] + Array(repeating: 0, count: 15999)
+    }
+  }
+}
+
+@Test(arguments: SilentFixture.allCases)
+private func silentInputDoesNotLaunchWhisper(_ fixture: SilentFixture) async throws {
+  let url = try recording(fixture.samples)
+  defer { try? FileManager.default.removeItem(at: url) }
+  do {
+    _ = try await SpeechInput.transcribe(audio: url) {
+      Issue.record("Silent audio must be rejected before running Whisper")
+      return "Thank you."
+    }
+    Issue.record("A hallucinated transcript must not escape")
+  } catch let error as VoiceError {
+    #expect(error.localizedDescription.contains("No speech detected"))
+  }
+}
+
+@Test func quietSignalAfterLongPausePreservesRealWords() async throws {
+  // Peak level about -50 dBFS. Long leading silence must not dilute the active part.
+  let signal: [Int16] = (0..<2400).map { Int16(100 * sin(Double($0) * 0.1)) }
+  let url = try recording(Array(repeating: 0, count: 160015) + signal)
+  defer { try? FileManager.default.removeItem(at: url) }
+  let text = try await SpeechInput.transcribe(audio: url) { "  Thank you.\n" }
+  #expect(text == "Thank you.")
+}
+
+@Test(arguments: ["", "  \n", " [BLANK_AUDIO]\n"])
+func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async throws {
+  let url = try recording((0..<16000).map { $0.isMultiple(of: 2) ? 1000 : -1000 })
+  defer { try? FileManager.default.removeItem(at: url) }
+  await #expect(throws: VoiceError.self) {
+    try await SpeechInput.transcribe(audio: url) { transcript }
+  }
+}
+
+@Test func cancelledSpeechInputNeverOpensAudioOrRunsWhisper() async {
+  let work = Task {
+    withUnsafeCurrentTask { $0?.cancel() }
+    return try await SpeechInput.transcribe(audio: URL(filePath: "/missing.wav")) {
+      Issue.record("A cancelled input must not run Whisper")
+      return "late transcript"
+    }
+  }
+  await #expect(throws: CancellationError.self) { try await work.value }
+}

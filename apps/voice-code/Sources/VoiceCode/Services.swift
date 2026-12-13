@@ -275,14 +275,6 @@ enum Neovim {
       throw VoiceError.message(PasteRefusal.accessibilityDisabled.rawValue)
     }
     try validateFocus()
-    let board = NSPasteboard.general
-    let saved =
-      board.pasteboardItems?.map { item in
-        item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-      } ?? []
-    board.clearContents()
-    board.setString(text, forType: .string)
-    let change = board.changeCount
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
       let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
     else {
@@ -290,17 +282,9 @@ enum Neovim {
     }
     down.flags = .maskCommand
     up.flags = .maskCommand
-    down.post(tap: .cghidEventTap)
-    up.post(tap: .cghidEventTap)
-    try await Task.sleep(for: .milliseconds(1200))
-    if board.changeCount == change {
-      board.clearContents()
-      let items = saved.map { entries in
-        let item = NSPasteboardItem()
-        for (type, data) in entries { item.setData(data, forType: type) }
-        return item
-      }
-      board.writeObjects(items)
+    try await PasteboardDelivery.paste(text, on: .general, validate: validateFocus) {
+      down.post(tap: .cghidEventTap)
+      up.post(tap: .cghidEventTap)
     }
   }
 }

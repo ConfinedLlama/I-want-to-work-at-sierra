@@ -30,6 +30,9 @@ struct MenuContents: View {
     Text("\(model.mode.rawValue) · \(model.phase.rawValue)")
     Button(model.phase == .recording ? "Finish recording" : "Record") { model.toggle() }
       .disabled(model.busy && model.phase != .recording)
+    if model.canCancel {
+      Button("Cancel") { model.cancelOperation() }
+    }
     Picker("Mode", selection: $model.mode) {
       ForEach(VoiceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
     }.disabled(model.busy)
@@ -56,12 +59,17 @@ struct Dashboard: View {
           Text("Speak naturally. Write anywhere.").foregroundStyle(.secondary)
         }
         Spacer()
+        if model.canCancel {
+          Button("Cancel", systemImage: "xmark.circle") { model.cancelOperation() }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cancelOperation")
+        }
         Label("On-device", systemImage: "lock.shield").font(.callout).foregroundStyle(.secondary)
       }
       Picker("Page", selection: $tab) {
         Text("Workspace").tag(0)
         Text("Setup").tag(1)
-      }.pickerStyle(.segmented)
+      }.pickerStyle(.segmented).labelsHidden()
       ScrollView {
         if tab == 0 { workspace } else { setup }
       }
@@ -81,7 +89,13 @@ struct Dashboard: View {
           )
           .font(.headline).foregroundStyle(model.phase == .recording ? .red : .indigo)
           Spacer()
-          Text("⌃ ⌥ Space").font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+          if model.shortcutsAvailable {
+            Text("Tap or hold  \(model.shortcutPreset.symbols) Space").font(.callout)
+              .foregroundStyle(.secondary)
+              .accessibilityLabel("Tap or hold \(model.shortcutPreset.label) Space to record")
+          } else {
+            Label("Check shortcuts in Setup", systemImage: "keyboard").foregroundStyle(.orange)
+          }
         }
         Text(model.message).foregroundStyle(model.isError ? Color.red : Color.secondary)
           .textSelection(.enabled)
@@ -89,7 +103,7 @@ struct Dashboard: View {
         HStack {
           Picker("Mode", selection: $model.mode) {
             ForEach(VoiceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-          }.pickerStyle(.segmented).frame(maxWidth: 260).disabled(model.busy)
+          }.pickerStyle(.segmented).frame(maxWidth: 260, alignment: .leading).disabled(model.busy)
           Spacer()
           Button(
             model.phase == .recording ? "Finish recording" : "Record preview",
@@ -104,7 +118,34 @@ struct Dashboard: View {
         )
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
-      .disabled(model.busy && model.phase != .recording)
+      if let pending = model.pendingQuestion {
+        card {
+          Label("Clarify your Python request", systemImage: "questionmark.bubble").font(.headline)
+          Text(pending.instruction).lineLimit(2).foregroundStyle(.secondary)
+            .textSelection(.enabled)
+          if let snapshot = pending.context {
+            Label(
+              "\(snapshot.file.isEmpty ? "Unnamed buffer" : snapshot.file) · Line \(snapshot.row)",
+              systemImage: "doc.text"
+            )
+            .font(.system(.caption, design: .monospaced))
+            .lineLimit(1).truncationMode(.middle).help(snapshot.file)
+          }
+          Text(pending.question).textSelection(.enabled).fixedSize(
+            horizontal: false, vertical: true)
+          TextField("Your answer", text: $model.answer)
+            .textFieldStyle(.roundedBorder).accessibilityIdentifier("clarificationAnswer")
+            .onSubmit { model.answerQuestion() }
+          HStack {
+            Button("Update preview", systemImage: "sparkles") { model.answerQuestion() }
+              .buttonStyle(.borderedProminent)
+              .disabled(model.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Dismiss") { model.dismissQuestion() }
+          }
+          Text("Uses the original instruction and context. The reply stays here for you to copy.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.disabled(model.busy)
+      }
       card {
         HStack {
           Text("Destination & context").font(.headline)
@@ -144,6 +185,7 @@ struct Dashboard: View {
           axis: .vertical
         )
         .textFieldStyle(.roundedBorder).lineLimit(2...4).accessibilityIdentifier("instructionInput")
+        .disabled(model.busy)
         HStack {
           Button("Generate preview", systemImage: "sparkles") { model.tryInstruction() }
             .disabled(
@@ -151,7 +193,11 @@ struct Dashboard: View {
           Button("Import audio", systemImage: "waveform.badge.plus") { model.importAudio() }
             .disabled(model.busy)
           Spacer()
-          Text("⌃ ⌥ P switches mode").font(.caption).foregroundStyle(.secondary)
+          if model.shortcutsAvailable {
+            Text("\(model.shortcutPreset.symbols) P switches mode").font(.caption)
+              .foregroundStyle(.secondary)
+              .accessibilityLabel("\(model.shortcutPreset.label) P switches mode")
+          }
         }
       }
       card {
@@ -179,6 +225,35 @@ struct Dashboard: View {
   private var setup: some View {
     VStack(alignment: .leading, spacing: 18) {
       card {
+        SetupReadinessView(
+          settings: model.settings, mode: model.mode, destination: model.destination)
+      }
+      card {
+        Text("Keyboard shortcuts").font(.headline)
+        Picker(
+          "Record and switch mode",
+          selection: Binding(
+            get: { model.shortcutPreset },
+            set: { model.installShortcuts($0) }
+          )
+        ) {
+          ForEach(ShortcutPreset.allCases, id: \.self) { preset in
+            Text(preset.label).tag(preset)
+          }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("shortcutPreset")
+        Text(
+          "Add Space to record or P to change modes. Tap Space with the modifiers to toggle recording, or hold for at least 0.3 seconds and release to finish. Changes apply immediately."
+        )
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let conflict = model.shortcutConflict {
+          Label(conflict.message, systemImage: "exclamationmark.triangle")
+            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          Button("Retry \(conflict.preset.label)") { model.installShortcuts() }
+        }
+      }
+      card {
         Text("1. Allow microphone & paste").font(.headline)
         Text(
           "Microphone access is requested on your first recording. Accessibility lets VoiceCode paste into your focused app. It never presses Return or sends a chat message."
@@ -188,16 +263,18 @@ struct Dashboard: View {
       }
       card {
         Text("2. Local models").font(.headline)
-        setting("Whisper executable", value: $model.settings.whisper)
-        setting("Whisper model (.bin)", value: $model.settings.model)
+        PathSetting(title: "Whisper executable", value: $model.settings.whisper)
+        PathSetting(title: "Whisper model (.bin)", value: $model.settings.model)
         setting("Ollama address", value: $model.settings.ollama)
         setting("Coding model", value: $model.settings.codingModel)
-        Text("Whisper handles speech. Ollama is only needed for Python mode. Both run on this Mac.")
-          .font(.callout).foregroundStyle(.secondary)
+        Text(
+          "Choose files with Browse or enter a path. Paths may start with ~/. Ollama is only needed for Python mode."
+        )
+        .font(.callout).foregroundStyle(.secondary)
       }
       card {
         Text("3. Neovim (optional)").font(.headline)
-        setting("Neovim executable", value: $model.settings.nvim)
+        PathSetting(title: "Neovim executable", value: $model.settings.nvim)
         setting("Neovim socket", value: $model.settings.socket)
         Text(
           "In Neovim, run :call serverstart(expand('~/.cache/nvim/voicecode.sock')) after creating ~/.cache/nvim. The connected session supplies its active file, nearby code, selection, cursor, and identifiers."
@@ -248,9 +325,11 @@ struct RecordingOverlay: View {
           Text(model.targetName).font(.caption).foregroundStyle(.secondary)
         }
       }
-      if model.phase == .recording {
-        Button(action: model.cancelRecording) { Image(systemName: "xmark.circle.fill") }
-          .buttonStyle(.plain).help("Discard recording")
+      if model.canCancel {
+        Button(action: model.cancelOperation) { Image(systemName: "xmark.circle.fill") }
+          .buttonStyle(.plain)
+          .help(model.phase == .recording ? "Discard recording" : "Cancel operation")
+          .accessibilityLabel(model.phase == .recording ? "Discard recording" : "Cancel operation")
       } else {
         ProgressView().controlSize(.small)
       }

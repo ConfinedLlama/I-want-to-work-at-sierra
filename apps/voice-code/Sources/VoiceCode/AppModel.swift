@@ -1,16 +1,17 @@
 import AVFoundation
 import AppKit
-import Carbon
 import SwiftUI
 import VoiceCore
 
 enum Phase: String {
   case ready = "Ready"
   case preparing = "Preparing"
+  case preparingRecording = "Starting microphone"
   case recording = "Listening"
   case transcribing = "Transcribing"
   case generating = "Writing Python"
   case delivering = "Inserting"
+  case cancelling = "Cancelling"
 }
 enum Destination: String, CaseIterable {
   case focusedApp = "Focused app"
@@ -24,111 +25,145 @@ enum Destination: String, CaseIterable {
   @Published var settings = Settings.load()
   @Published var transcript = ""
   @Published var result = ""
-  @Published var message = "Press Control + Option + Space in any text field."
+  @Published var message = "Tap the recording shortcut in a text field, or hold it while you speak."
+  @Published private(set) var shortcutPreset: ShortcutPreset
+  @Published private(set) var shortcutConflict: ShortcutConflict?
+  @Published private(set) var shortcutsAvailable = false
   @Published var isError = false
   @Published var context: EditorContext?
   @Published var contextNotice: String?
   @Published var input = ""
+  @Published private(set) var pendingQuestion: PythonQuestion?
+  @Published var answer = ""
   @Published var seconds = 0
   @Published var level: Float = 0
   @Published var targetName = ""
-  private let recorder = Recorder()
+  private let recorder: any RecordingDevice
+  private let presentOverlay: @MainActor (AppModel) -> Void
   private var timer: Timer?
-  private var hotKeys: [EventHotKeyRef] = []
-  private var handler: EventHandlerRef?
+  private var pressedKeys: Set<ShortcutKey> = []
+  private var holdStartedAt: TimeInterval?
   private var target: PasteTarget?
   private var capturedSettings: Settings?
   private var capturedMode: VoiceMode = .dictation
   private var capturedDestination: Destination = .focusedApp
-  private var stopAfterPrepare = false
   private var shouldDeliver = true
   private var overlay: NSPanel?
+  private var operation: Task<Void, Never>?
+  private let captureTarget: @MainActor () -> PasteTarget?
+  private let shortcutInstaller: any ShortcutInstalling
+  private let shortcutDefaults: UserDefaults
+  init(
+    captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture,
+    recorder: any RecordingDevice = Recorder(),
+    shortcutInstaller: any ShortcutInstalling = GlobalShortcuts.shared,
+    shortcutDefaults: UserDefaults = .standard,
+    presentOverlay: @escaping @MainActor (AppModel) -> Void = { $0.showOverlay() }
+  ) {
+    self.shortcutInstaller = shortcutInstaller
+    self.shortcutDefaults = shortcutDefaults
+    shortcutPreset = ShortcutPreset.saved(in: shortcutDefaults)
+    self.recorder = recorder
+    self.presentOverlay = presentOverlay
+    self.captureTarget = captureTarget
+  }
   var busy: Bool { phase != .ready }
+  var canCancel: Bool { busy && phase != .delivering && phase != .cancelling }
 
-  func installShortcuts() {
-    let pointer = Unmanaged.passUnretained(self).toOpaque()
-    var event = EventTypeSpec(
-      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    let status = InstallEventHandler(
-      GetApplicationEventTarget(),
-      { _, event, pointer in
-        guard let pointer, let event else { return noErr }
-        var identifier = EventHotKeyID()
-        GetEventParameter(
-          event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
-          MemoryLayout<EventHotKeyID>.size, nil, &identifier)
-        let id = identifier.id
-        let model = Unmanaged<AppModel>.fromOpaque(pointer).takeUnretainedValue()
-        Task { @MainActor in
-          if id == 1 { model.toggle() }
-          if id == 2, !model.busy { model.mode = model.mode == .dictation ? .python : .dictation }
-        }
-        return noErr
-      }, 1, &event, pointer, &handler)
-    guard status == noErr else {
-      fail(VoiceError.message("Could not register keyboard shortcuts."))
+  func installShortcuts(_ choice: ShortcutPreset? = nil) {
+    guard !busy else { return }
+    // Keep the picker on the working pair while retrying the last rejected pair.
+    let preset = choice ?? shortcutConflict?.preset ?? shortcutPreset
+    do {
+      try shortcutInstaller.install(preset) { [weak self] key, down, time in
+        self?.shortcut(key, down: down, time: time)
+      }
+      if preset != shortcutPreset {
+        pressedKeys.removeAll()
+        holdStartedAt = nil
+        shortcutPreset = preset
+        shortcutDefaults.set(preset.rawValue, forKey: "shortcutPreset")
+      }
+      shortcutsAvailable = true
+      shortcutConflict = nil
+    } catch {
+      shortcutConflict = ShortcutConflict(preset: preset, message: error.localizedDescription)
+    }
+  }
+
+  func shortcut(_ key: ShortcutKey, down: Bool, time: TimeInterval) {
+    if !down {
+      guard pressedKeys.remove(key) != nil, key == .record else { return }
+      let start = holdStartedAt
+      holdStartedAt = nil
+      guard let start, time >= start + 0.3 else { return }
+      if phase == .recording || phase == .preparingRecording { toggle() }
       return
     }
-    for (id, key) in [(UInt32(1), UInt32(kVK_Space)), (UInt32(2), UInt32(kVK_ANSI_P))] {
-      var ref: EventHotKeyRef?
-      let result = RegisterEventHotKey(
-        key, UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x564F_4943, id: id),
-        GetApplicationEventTarget(), 0, &ref)
-      if result == noErr, let ref {
-        hotKeys.append(ref)
-      } else {
-        fail(
-          VoiceError.message(
-            "Control + Option shortcut is already in use. Quit the conflicting app and reopen VoiceCode."
-          ))
-      }
+    guard pressedKeys.insert(key).inserted else { return }
+    switch key {
+    case .mode:
+      if !busy { mode = mode == .dictation ? .python : .dictation }
+    case .record:
+      let starting = !busy
+      toggle()
+      if starting { holdStartedAt = time }
     }
   }
 
   func toggle(deliver: Bool = true) {
+    // Only the shortcut that began this recording can finish it on release.
+    holdStartedAt = nil
     if phase == .recording {
       finishRecording()
       return
     }
-    if phase == .preparing {
-      stopAfterPrepare = true
+    if phase == .preparingRecording {
+      cancelOperation()
       return
     }
     guard !busy else { return }
-    target = PasteTarget.capture()
-    targetName =
-      destination == .neovim ? "Connected Neovim" : (target?.app.localizedName ?? "Preview only")
+    clearQuestion()
+    target = deliver && destination == .focusedApp ? captureTarget() : nil
+    if deliver && destination == .neovim {
+      targetName = "Connected Neovim"
+    } else {
+      targetName = target?.app.localizedName ?? "Preview only"
+    }
     capturedSettings = settings
     capturedMode = mode
     capturedDestination = destination
     shouldDeliver = deliver
-    stopAfterPrepare = false
     context = nil
     contextNotice = nil
     transcript = ""
     result = ""
-    phase = .preparing
+    phase = .preparingRecording
     isError = false
     message = "Preparing microphone and context..."
-    Task { [self] in
+    let currentSettings = settings
+    operation = Task { [self] in
       do {
-        try await loadContext(settings: settings, destination: capturedDestination)
+        try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await recorder.start()
+        try Task.checkCancellation()
         phase = .recording
         seconds = 0
         ticks = 0
         message =
           contextNotice == nil
-          ? "Listening. Press the shortcut again to finish."
-          : "Listening without Neovim context. Press the shortcut again to finish."
-        showOverlay()
+          ? "Listening. Release a hold or tap the shortcut again to finish."
+          : "Listening without Neovim context. Release a hold or tap again to finish."
+        presentOverlay(self)
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
           Task { @MainActor in self?.tick() }
         }
-        if stopAfterPrepare { finishRecording() }
+        operation = nil
       } catch {
-        fail(error)
+        target = nil
         recorder.cleanup()
+        operation = nil
+        fail(error)
       }
     }
   }
@@ -142,13 +177,20 @@ enum Destination: String, CaseIterable {
     if seconds >= 120 { finishRecording() }
   }
 
-  func cancelRecording() {
-    guard phase == .recording else { return }
-    timer?.invalidate()
-    recorder.cleanup()
-    phase = .ready
-    overlay?.orderOut(nil)
-    message = "Recording discarded."
+  func cancelOperation() {
+    guard canCancel else { return }
+    if phase == .recording {
+      timer?.invalidate()
+      target = nil
+      recorder.cleanup()
+      phase = .ready
+      overlay?.orderOut(nil)
+      message = "Recording discarded."
+      return
+    }
+    phase = .cancelling
+    message = "Cancelling and cleaning up..."
+    operation?.cancel()
   }
 
   private func finishRecording() {
@@ -158,9 +200,11 @@ enum Destination: String, CaseIterable {
       let audio = try recorder.stop()
       phase = .transcribing
       message = "Transcribing locally with Whisper..."
-      Task {
+      operation = Task {
         defer {
+          target = nil
           recorder.cleanup()
+          operation = nil
           phase = .ready
           overlay?.orderOut(nil)
         }
@@ -171,6 +215,7 @@ enum Destination: String, CaseIterable {
         } catch { fail(error) }
       }
     } catch {
+      target = nil
       fail(error)
       recorder.cleanup()
     }
@@ -178,6 +223,7 @@ enum Destination: String, CaseIterable {
 
   func tryInstruction() {
     guard !busy, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    clearQuestion()
     capturedMode = mode
     capturedDestination = destination
     target = nil
@@ -189,8 +235,11 @@ enum Destination: String, CaseIterable {
     phase = .preparing
     isError = false
     let currentSettings = settings
-    Task {
-      defer { phase = .ready }
+    operation = Task {
+      defer {
+        operation = nil
+        phase = .ready
+      }
       do {
         try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await generateAndDeliver(settings: currentSettings, deliver: false)
@@ -203,6 +252,8 @@ enum Destination: String, CaseIterable {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.audio]
     guard panel.runModal() == .OK, let source = panel.url else { return }
+    guard !busy else { return }
+    clearQuestion()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     capturedMode = mode
     capturedDestination = destination
@@ -216,9 +267,10 @@ enum Destination: String, CaseIterable {
     phase = .transcribing
     message = "Transcribing imported audio locally with Whisper..."
     let currentSettings = settings
-    Task {
+    operation = Task {
       defer {
         try? FileManager.default.removeItem(at: folder)
+        operation = nil
         phase = .ready
       }
       do {
@@ -245,35 +297,94 @@ enum Destination: String, CaseIterable {
   }
 
   private func generateAndDeliver(settings: Settings, deliver: Bool) async throws {
-    if capturedMode == .python {
-      phase = .generating
-      message = "Turning your instruction into Python..."
-      let reply = try await Models.code(
-        instruction: transcript, settings: settings, context: context,
-        selectedText: target?.selectedText ?? "")
-      guard reply.clarification.isEmpty else {
-        message = reply.clarification
-        return
-      }
-      result = reply.code
-    } else {
-      result = transcript
-    }
-    guard deliver else {
+    let snapshotMode = capturedMode
+    let snapshotDestination = capturedDestination
+    let snapshotContext = context
+    let snapshotTarget = target
+    let output = try await PipelineCoordinator.run(
+      transcript: transcript, mode: snapshotMode, intent: deliver ? .insert : .preview,
+      generate: { instruction in
+        self.phase = .generating
+        self.message = "Turning your instruction into Python..."
+        return try await Models.code(
+          instruction: instruction, settings: settings, context: snapshotContext,
+          selectedText: snapshotTarget?.selectedText ?? "")
+      },
+      deliver: { text in
+        self.result = text
+        self.phase = .delivering
+        if snapshotDestination == .neovim, let snapshotContext {
+          try await Neovim.insert(text, context: snapshotContext, settings: settings)
+          self.message = "Inserted into Neovim. Undo with u."
+        } else if let snapshotTarget {
+          if let refusal = snapshotTarget.refusal { throw VoiceError.message(refusal.rawValue) }
+          try await snapshotTarget.paste(text)
+          self.message =
+            "Paste sent to \(snapshotTarget.app.localizedName ?? "your app"). Result is also available here."
+        } else {
+          self.message = "Result ready. Use the shortcut from another app to paste there."
+        }
+      })
+    result = output.text
+    if let clarification = output.clarification {
+      pendingQuestion = PythonQuestion(
+        instruction: transcript, settings: settings, context: snapshotContext,
+        selectedText: snapshotTarget?.selectedText ?? "", question: clarification)
+      message = "Answer the question in VoiceCode to preview your Python."
+    } else if !deliver {
       message = "Ready to copy. Preview does not insert text."
+    }
+  }
+
+  private func clearQuestion() {
+    pendingQuestion = nil
+    answer = ""
+  }
+
+  func dismissQuestion() {
+    guard !busy else { return }
+    clearQuestion()
+    message = "Question dismissed. Nothing was inserted."
+    isError = false
+  }
+
+  func answerQuestion() {
+    guard !busy, let original = pendingQuestion else { return }
+    let reply = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !reply.isEmpty else { return }
+    guard reply.utf8.count <= 2048 else {
+      message = "Shorten your answer to 2,048 bytes or fewer."
+      isError = true
       return
     }
-    phase = .delivering
-    if capturedDestination == .neovim, let context {
-      try await Neovim.insert(result, context: context, settings: settings)
-      message = "Inserted into Neovim. Undo with u."
-    } else if let target {
-      if let refusal = target.refusal { throw VoiceError.message(refusal.rawValue) }
-      try await target.paste(result)
-      message =
-        "Paste sent to \(target.app.localizedName ?? "your app"). Result is also available here."
-    } else {
-      message = "Result ready. Use the shortcut from another app to paste there."
+    phase = .generating
+    message = "Updating the Python preview..."
+    isError = false
+    operation = Task {
+      defer {
+        operation = nil
+        phase = .ready
+      }
+      do {
+        // The user is now in VoiceCode. Never paste into the previous field or editor.
+        var next = original
+        let output = try await next.respond(reply)
+        try Task.checkCancellation()
+        context = original.context
+        transcript = original.instruction
+        targetName = "Preview only"
+        clearQuestion()
+        if output.clarification.isEmpty {
+          result = output.code
+          message = "Ready to copy. Preview does not insert text."
+        } else if next.history.count < 3 {
+          pendingQuestion = next
+          message = "One more detail is needed."
+        } else {
+          message = "The model still needs more detail. Try a new instruction with the exact names."
+          isError = true
+        }
+      } catch { fail(error) }
     }
   }
 
@@ -292,10 +403,15 @@ enum Destination: String, CaseIterable {
   func checkContext() {
     guard !busy else { return }
     phase = .preparing
-    Task {
-      defer { phase = .ready }
+    operation = Task {
+      defer {
+        operation = nil
+        phase = .ready
+      }
       do {
-        context = try await Neovim.capture(settings: settings)
+        let snapshot = try await Neovim.capture(settings: settings)
+        try Task.checkCancellation()
+        context = snapshot
         contextNotice = nil
         message =
           "Connected to \(context?.file.isEmpty == false ? context!.file : "an unnamed buffer")."
@@ -308,8 +424,9 @@ enum Destination: String, CaseIterable {
   }
 
   private func fail(_ error: Error) {
-    message = error.localizedDescription
-    isError = true
+    let cancelled = error is CancellationError || Task.isCancelled
+    message = cancelled ? "Cancelled. Nothing was inserted." : error.localizedDescription
+    isError = !cancelled
     phase = .ready
     overlay?.orderOut(nil)
   }

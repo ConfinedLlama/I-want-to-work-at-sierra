@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+
+@testable import VoiceCode
+@testable import VoiceCore
+
+@MainActor private final class RecorderProbe: RecordingDevice {
+  var level: Float { 0 }
+  var starts = 0
+  var finishes = 0
+  var cleanups = 0
+
+  func start() async throws { starts += 1 }
+  func cleanup() { cleanups += 1 }
+  func stop() throws -> URL {
+    finishes += 1
+    // Reach the real stop boundary without opening a device or invoking a model.
+    throw VoiceError.message("Test recording stopped")
+  }
+
+  func model() -> AppModel {
+    let model = AppModel(captureTarget: { nil }, recorder: self, presentOverlay: { _ in })
+    model.settings.useContext = false
+    return model
+  }
+}
+
+@MainActor private func waitForPhase(_ phase: Phase, on model: AppModel) async throws {
+  let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+  while model.phase != phase, ContinuousClock.now < deadline { await Task.yield() }
+  try #require(model.phase == phase)
+}
+
+@MainActor @Test func shortTapRecordsUntilSecondPressEvenWithKeyRepeat() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 10)
+  model.shortcut(.record, down: false, time: 10.299)
+  try await waitForPhase(.recording, on: model)
+  #expect(recorder.starts == 1)
+  #expect(recorder.finishes == 0)
+  model.shortcut(.record, down: true, time: 12)
+  model.shortcut(.record, down: true, time: 12.5)
+  model.shortcut(.record, down: false, time: 13)
+  #expect(recorder.finishes == 1)
+  #expect(recorder.cleanups == 1)
+  #expect(model.phase == .ready)
+}
+
+@MainActor @Test func holdFinishesOnceOnRelease() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 2)
+  try await waitForPhase(.recording, on: model)
+  model.shortcut(.record, down: true, time: 2.25)
+  model.shortcut(.mode, down: true, time: 2.26)
+  model.shortcut(.mode, down: false, time: 2.27)
+  #expect(model.mode == .dictation)
+  #expect(recorder.finishes == 0)
+  model.shortcut(.record, down: false, time: 2.3)
+  model.shortcut(.record, down: false, time: 3)
+  #expect(recorder.finishes == 1)
+  #expect(model.phase == .ready)
+}
+
+@MainActor @Test func releaseBeforePreparationCancelsInsteadOfStartingLate() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 0)
+  model.shortcut(.record, down: false, time: 1)
+  try await waitForPhase(.ready, on: model)
+  #expect(recorder.starts == 0)
+  #expect(recorder.finishes == 0)
+  #expect(recorder.cleanups == 1)
+  #expect(!model.isError)
+}
+
+@MainActor @Test func staleReleaseCannotStopANewMenuRecording() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 6)
+  try await waitForPhase(.recording, on: model)
+  model.cancelOperation()
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  model.shortcut(.record, down: false, time: 8)
+  #expect(model.phase == .recording)
+  #expect(recorder.starts == 2)
+  #expect(recorder.finishes == 0)
+  model.cancelOperation()
+}
+
+@MainActor @Test func modeShortcutChangesOncePerPressAndIgnoresBusyPreview() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.mode, down: true, time: 1)
+  model.shortcut(.mode, down: true, time: 2)
+  model.shortcut(.mode, down: false, time: 3)
+  #expect(model.mode == .python)
+  model.mode = .dictation
+  model.input = "a preview"
+  model.tryInstruction()
+  model.shortcut(.record, down: true, time: 4)
+  model.shortcut(.record, down: false, time: 5)
+  try await waitForPhase(.ready, on: model)
+  #expect(model.result == "a preview")
+  #expect(recorder.starts == 0)
+}

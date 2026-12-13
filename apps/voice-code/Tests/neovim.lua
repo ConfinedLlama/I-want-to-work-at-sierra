@@ -1,10 +1,17 @@
 local bridge = dofile("Sources/VoiceCode/Resources/neovim.lua")
-local function check(value, message) if not value then error(message) end end
-local function reset()
+local checks = 0
+local function check(value, message)
+  if not value then error(message) end
+  checks = checks + 1
+end
+local function reset(lines)
+  vim.cmd("normal! \27")
   vim.cmd("enew!")
+  vim.o.selection = "inclusive"
+  vim.wo.virtualedit = ""
   vim.bo.filetype = "python"
-  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "user_count = 7", "retry_count = 3", "" })
-  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines or { "user_count = 7", "retry_count = 3", "" })
+  vim.api.nvim_win_set_cursor(0, { vim.api.nvim_buf_line_count(0), 0 })
 end
 local function apply(snapshot, text)
   local path = vim.fn.tempname()
@@ -49,9 +56,235 @@ vim.cmd("enew!")
 ok = apply(snapshot, "must_not_appear")
 check(not ok, "Reject switched buffer")
 
+for _, change in ipairs({ "rename", "language" }) do
+  reset()
+  vim.api.nvim_buf_set_name(0, vim.fn.tempname() .. ".py")
+  snapshot = bridge.capture()
+  if change == "rename" then
+    vim.cmd("file " .. vim.fn.fnameescape(vim.fn.tempname() .. ".py"))
+  else
+    vim.bo.filetype = "lua"
+  end
+  local revised = bridge.capture()
+  check(revised.buffer == snapshot.buffer and revised.changedtick == snapshot.changedtick,
+    change .. " leaves the buffer number and text revision unchanged")
+  ok, result = apply(snapshot, "must_not_appear")
+  check(not ok and tostring(result):find("Neovim changed", 1, true),
+    "Reject a stale context after " .. change)
+  check(vim.api.nvim_get_current_line() == "", change .. " does not paste into the new context")
+end
+
 reset()
 snapshot = bridge.capture()
 ok, result = apply(snapshot, "print('é 🐍')\n# <Esc>:quit!<CR>")
 check(ok, tostring(result))
 check(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("<Esc>:quit!<CR>", 1, true), "Treat key notation as literal text")
-print("Neovim integration: 11 checks passed")
+
+local selections = {
+  { "characterwise", { "user_count = 7" }, "gg0ve", "user_count", { "replacement = 7" } },
+  { "reversed", { "user_count = 7" }, "gg0veo", "user_count", { "replacement = 7" } },
+  { "Unicode", { "café🐍 = value" }, "gg0v4l", "café🐍", { "replacement = value" } },
+  { "combining Unicode", { "é🐍 = value" }, "gg0vl", "é🐍", { "replacement = value" } },
+  { "exclusive Unicode", { "café🐍 = value" }, "gg0v5l", "café🐍", { "replacement = value" }, "exclusive" },
+  { "reversed exclusive", { "café🐍 = value" }, "gg0v5lo", "café🐍", { "replacement = value" }, "exclusive" },
+  { "multiline", { "abcde", "middle", "uvwxyz" }, "gg02lv2j03l", "cde\nmiddle\nuvwx", { "abreplacementyz" } },
+  { "reversed multiline", { "abcde", "middle", "uvwxyz" }, "gg02lv2j03lo", "cde\nmiddle\nuvwx", { "abreplacementyz" } },
+  { "linewise", { "  first", "  second", "third" }, "gg0Vj", "  first\n  second\n", { "replacement", "third" }, nil, "replacement\n" },
+  { "reversed linewise", { "  first", "  second", "third" }, "gg0Vjo", "  first\n  second\n", { "replacement", "third" }, nil, "replacement\n" },
+  { "single exclusive character", { "é🐍" }, "gg0v", "é", { "replacement🐍" }, "exclusive" },
+}
+for _, case in ipairs(selections) do
+  reset(case[2])
+  vim.o.selection = case[6] or "inclusive"
+  vim.cmd("normal! " .. case[3])
+  local tick, mode = vim.api.nvim_buf_get_changedtick(0), vim.api.nvim_get_mode().mode
+  snapshot = bridge.capture()
+  check(snapshot.selection == case[4], case[1] .. " exact selected text: " .. vim.json.encode(snapshot.selection))
+  check(type(snapshot.selectionState) == "string", case[1] .. " captures endpoints")
+  check(vim.api.nvim_get_mode().mode == mode and vim.api.nvim_buf_get_changedtick(0) == tick,
+    case[1] .. " capture preserves editor state")
+  ok, result = apply(snapshot, case[7] or "replacement")
+  check(ok, case[1] .. " paste: " .. tostring(result))
+  check(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), case[5]), case[1] .. " replaces only selected text")
+end
+
+reset({ "alpha = beta + gamma" })
+vim.cmd("normal! gg0v4l")
+snapshot = bridge.capture()
+vim.cmd("normal! olo")
+local changed = bridge.capture()
+check(snapshot.row == changed.row and snapshot.column == changed.column, "Reproduce anchor-only movement")
+ok = apply(snapshot, "must_not_appear")
+check(not ok and vim.api.nvim_get_current_line() == "alpha = beta + gamma", "Reject changed characterwise anchor")
+
+reset({ "alpha", "beta" })
+vim.cmd("normal! gg0Vj")
+snapshot = bridge.capture()
+vim.cmd("normal! olo")
+changed = bridge.capture()
+check(snapshot.selection == changed.selection and snapshot.column == changed.column, "Linewise text and cursor remain identical")
+check(snapshot.selectionState ~= changed.selectionState, "Linewise anchor changes selection identity")
+ok = apply(snapshot, "must_not_appear")
+check(not ok and vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "alpha", "beta" }),
+  "Reject changed linewise anchor without editing")
+
+reset({ "a" })
+vim.wo.virtualedit = "all"
+vim.cmd("normal! gg0Vl")
+snapshot = bridge.capture()
+vim.cmd("normal! l")
+changed = bridge.capture()
+check(snapshot.selection == changed.selection and snapshot.column == changed.column,
+  "Virtual cursor offset changes without changing selected text or byte column")
+ok = apply(snapshot, "must_not_appear")
+check(not ok and vim.api.nvim_get_current_line() == "a", "Reject changed virtual cursor offset")
+
+reset({ "alpha" })
+vim.cmd("normal! gg0v")
+snapshot = bridge.capture()
+vim.o.selection = "exclusive"
+changed = bridge.capture()
+check(snapshot.selection == changed.selection, "Selection option can change without changing text")
+ok = apply(snapshot, "must_not_appear")
+check(not ok and vim.api.nvim_get_current_line() == "alpha", "Reject changed selection option")
+
+reset({ "alpha" })
+vim.cmd("normal! gg0v")
+snapshot = bridge.capture()
+snapshot.selectionState = nil
+ok = apply(snapshot, "must_not_appear")
+check(not ok and vim.api.nvim_get_current_line() == "alpha", "Reject legacy Visual snapshots without endpoints")
+
+reset()
+snapshot = bridge.capture()
+check(snapshot.selectionState == nil, "Normal-mode context stays compatible with legacy snapshots")
+
+local crowded = {}
+for i = 1, 250 do crowded[i] = "value_" .. i .. " = '" .. string.rep("猫", 100) .. "'" end
+crowded[125] = "    account_total += 1"
+reset(crowded)
+vim.api.nvim_win_set_cursor(0, { 125, 6 })
+snapshot = bridge.capture()
+local excerpt = vim.split(snapshot.code, "\n", { plain = true })
+local last = snapshot.startLine + #excerpt - 1
+check(#snapshot.code <= 24000 and snapshot.startLine < 125 and last > 125,
+  "Fit complete code lines on both sides of the cursor into the byte budget")
+check(snapshot.code == table.concat(crowded, "\n", snapshot.startLine, last),
+  "The excerpt is contiguous and keeps Unicode intact")
+check(snapshot.column == 6 and excerpt[126 - snapshot.startLine] == crowded[125],
+  "The original byte column still points into the correct source line")
+check(vim.tbl_contains(snapshot.identifiers, "account_total"), "Keep nearby identifiers in large files")
+ok, result = apply(snapshot, "example")
+check(ok and vim.api.nvim_get_current_line():find("example", 1, true),
+  "Allow insertion into a bounded large-file snapshot")
+
+local oversized = string.rep("🐍", 6001)
+reset({ "before", oversized, "left", "cursor", "right", oversized, "after" })
+vim.api.nvim_win_set_cursor(0, { 4, 0 })
+snapshot = bridge.capture()
+check(snapshot.startLine == 3 and snapshot.code == "left\ncursor\nright",
+  "Stop each side at the first line that cannot fit")
+vim.cmd("normal! ggV3j")
+ok, result = pcall(bridge.capture)
+check(not ok and tostring(result):find("Selection is too large", 1, true),
+  "Never silently crop a Visual selection to the smaller excerpt")
+vim.cmd("normal! \27")
+vim.api.nvim_win_set_cursor(0, { 2, 4 })
+ok, result = pcall(bridge.capture)
+check(not ok and tostring(result):find("cursor line", 1, true),
+  "Refuse a cursor line that would require truncating byte columns")
+reset({ string.rep("猫", 8000) })
+check(#bridge.capture().code == 24000, "Accept exactly 24,000 UTF-8 bytes")
+reset({ "first", string.rep("x", 23994) })
+check(bridge.capture().startLine == 1, "Count the newline between two lines exactly once")
+reset({ "first", string.rep("x", 23995) })
+check(bridge.capture().startLine == 2, "A newline that would overflow the budget excludes its line")
+
+local distant = {}
+for i = 1, 96 do
+  distant[i] = ("far_%d, other_%d, old_%d = (1, 2, 3)"):format(i, i, i)
+end
+vim.list_extend(distant, {
+  "def track(user_count):", "    retry_count = 1",
+  "    total = user_count + retry_count", "    return total",
+})
+reset(distant)
+vim.api.nvim_win_set_cursor(0, { 99, 14 })
+snapshot = bridge.capture()
+check(snapshot.identifiers[1] == "user_count", "Hint the symbol under the cursor first")
+check(#snapshot.identifiers == 200 and not vim.tbl_contains(snapshot.identifiers, "far_1"),
+  "Apply the token limit after prioritizing names near the cursor")
+local hints = vim.list_slice(snapshot.identifiers, 1, 60)
+check(vim.tbl_contains(hints, "retry_count") and vim.tbl_contains(hints, "total"),
+  "Keep the active function's locals within Whisper's initial hints")
+
+reset({
+  "global_count = 0",
+  "async def add(", "    user_count: int,", "    用户数: int,", "):",
+  "    café = user_count",
+  "    def unrelated(private_count):",
+  "        sibling_only = private_count",
+  "    # retry_count should not be a hint",
+  "    text = 'word_count # ignored'  # another_comment",
+  '    message = """doc_count', "    def fake(ghost_name):", '    """',
+  "    return café + 用户数",
+})
+vim.api.nvim_win_set_cursor(0, { 14, 12 })
+snapshot = bridge.capture()
+local prioritized = snapshot.identifiers
+check(prioritized[1] == "café" and vim.tbl_contains(prioritized, "用户数"),
+  "Capture complete Unicode identifiers without ASCII fragments")
+check(vim.tbl_contains(prioritized, "user_count") and vim.tbl_contains(prioritized, "unrelated"),
+  "Preserve parameters and the callable name of a nested function")
+check(prioritized[#prioritized] == "global_count", "Local names precede more distant module names")
+for _, excluded in ipairs({
+  "private_count", "sibling_only", "retry_count", "word_count", "another_comment",
+  "doc_count", "ghost_name", "caf", "async", "def", "return",
+}) do
+  check(not vim.tbl_contains(prioritized, excluded), "Exclude unrelated Python hint " .. excluded)
+end
+check(snapshot.code:find("sibling_only", 1, true), "Hint filtering does not rewrite the source excerpt")
+
+reset({ "def related(parent_count):", "    def nested(local_count):", "        return local_count",
+  "def unrelated(private_count):", "    return private_count" })
+vim.api.nvim_win_set_cursor(0, { 3, 17 })
+snapshot = bridge.capture()
+check(snapshot.identifiers[1] == "local_count" and vim.tbl_contains(snapshot.identifiers, "parent_count"),
+  "Capture nested function parameters and enclosing variables")
+check(not vim.tbl_contains(snapshot.identifiers, "private_count"), "Do not leak parameters from a later function")
+
+reset({ "class Ledger:", "    def update(self, user_count):", "        def unrelated(private_count):",
+  "            return private_count", "        ", "        match_count = user_count" })
+vim.api.nvim_win_set_cursor(0, { 5, 7 })
+snapshot = bridge.capture()
+check(vim.tbl_contains(snapshot.identifiers, "user_count") and not vim.tbl_contains(snapshot.identifiers, "private_count"),
+  "On an indented blank line, use the parent scope after a nested function")
+check(vim.tbl_contains(snapshot.identifiers, "match_count"), "A blank cursor row preserves later local bindings")
+
+reset({ "result = f'status {value}' + r'raw_text'", "tail = " .. string.rep("x", 129), "ok = result" })
+snapshot = bridge.capture()
+check(not vim.tbl_contains(snapshot.identifiers, "f") and not vim.tbl_contains(snapshot.identifiers, "r"),
+  "String prefixes do not become variable hints")
+check(not vim.tbl_contains(snapshot.identifiers, string.rep("x", 129)), "Skip long opaque tokens")
+check(#vim.tbl_filter(function(name) return name == "result" end, snapshot.identifiers) == 1, "Deduplicate names")
+
+reset({ "let stale = 0", "let current = 1" })
+vim.bo.filetype = "javascript"
+vim.api.nvim_win_set_cursor(0, { 2, 4 })
+snapshot = bridge.capture()
+check(snapshot.identifiers[1] == "current" and vim.tbl_contains(snapshot.identifiers, "stale"),
+  "Other languages retain cursor-first nearby tokens without Python scoping")
+
+local many_lines = {}
+for i = 1, 301 do many_lines[i] = "line" .. i end
+reset(many_lines)
+vim.api.nvim_win_set_cursor(0, { 151, 0 })
+snapshot = bridge.capture()
+check(snapshot.startLine == 51 and snapshot.code == table.concat(many_lines, "\n", 51, 251),
+  "Preserve the 100-line radius in each direction for short lines")
+vim.cmd("normal! ggV199j")
+check(pcall(bridge.capture), "Accept exactly 200 selected lines")
+vim.cmd("normal! j")
+ok, result = pcall(bridge.capture)
+check(not ok and tostring(result):find("Select at most 200 lines", 1, true), "Reject 201 selected lines")
+print("Neovim integration: " .. checks .. " checks passed")

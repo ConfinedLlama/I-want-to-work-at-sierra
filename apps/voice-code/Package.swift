@@ -9,6 +9,6 @@ let package = Package(
     .target(name: "VoiceCore"),
     .executableTarget(
       name: "VoiceCode", dependencies: ["VoiceCore"], resources: [.copy("Resources/neovim.lua")]),
-    .testTarget(name: "VoiceCoreTests", dependencies: ["VoiceCore"]),
+    .testTarget(name: "VoiceCoreTests", dependencies: ["VoiceCore", "VoiceCode"]),
   ]
 )

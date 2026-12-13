@@ -12,6 +12,11 @@ struct Settings: Sendable {
   var socket: String
   var useContext: Bool
 
+  var whisperPath: String { ConfiguredPath.resolve(whisper) }
+  var modelPath: String { ConfiguredPath.resolve(model) }
+  var neovimPath: String { ConfiguredPath.resolve(nvim) }
+  var socketPath: String { ConfiguredPath.resolve(socket) }
+
   @MainActor static func load() -> Settings {
     let defaults = UserDefaults.standard
     let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -47,42 +52,49 @@ enum Models {
   static func transcribe(audio: URL, settings: Settings, context: EditorContext?) async throws
     -> String
   {
-    guard FileManager.default.isExecutableFile(atPath: settings.whisper) else {
+    guard FileManager.default.isExecutableFile(atPath: settings.whisperPath) else {
       throw VoiceError.message(
         "Whisper is missing. Install with brew install whisper.cpp, then set its executable path in Settings."
       )
     }
-    guard FileManager.default.fileExists(atPath: settings.model) else {
+    guard FileManager.default.fileExists(atPath: settings.modelPath) else {
       throw VoiceError.message(
         "Choose a whisper.cpp .bin model in Settings. See the setup guide for the download command."
       )
     }
-    let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
-    defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
-    var args = [
-      "-m", settings.model, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
-    ]
-    if let context, !context.identifiers.isEmpty {
-      args += ["--prompt", context.identifiers.prefix(60).joined(separator: ", ")]
+    return try await SpeechInput.transcribe(audio: audio) {
+      let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
+      defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
+      var args = [
+        "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
+      ]
+      if let context, let prompt = SpeechInput.whisperPrompt(identifiers: context.identifiers) {
+        args += ["--prompt", prompt]
+      }
+      _ = try await ShellFreeProcess.run(
+        executable: settings.whisperPath, arguments: args, timeout: 180)
+      return try String(contentsOfFile: output + ".txt", encoding: .utf8)
     }
-    _ = try await ShellFreeProcess.run(executable: settings.whisper, arguments: args, timeout: 180)
-    let transcript = try String(contentsOfFile: output + ".txt", encoding: .utf8)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !transcript.isEmpty, transcript != "[BLANK_AUDIO]" else {
-      throw VoiceError.message("No speech detected. Try again closer to the microphone.")
-    }
-    return transcript
   }
 
   static func code(
-    instruction: String, settings: Settings, context: EditorContext?, selectedText: String
+    instruction: String, settings: Settings, context: EditorContext?, selectedText: String,
+    clarifications: [ClarificationTurn] = []
   ) async throws -> CodeReply {
+    try Task.checkCancellation()
+    if clarifications.isEmpty,
+      let question = CodeReply.variableQuestion(
+        instruction: instruction, context: context, selectedText: selectedText)
+    {
+      return question
+    }
     var request = URLRequest(url: try LocalEndpoint.chatURL(settings.ollama))
     request.httpMethod = "POST"
     request.timeoutInterval = 180
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     let user = try CodingPrompt.user(
-      instruction: instruction, context: context, selectedText: selectedText)
+      instruction: instruction, context: context, selectedText: selectedText,
+      clarifications: clarifications)
     request.httpBody = try JSONSerialization.data(withJSONObject: [
       "model": settings.codingModel,
       "stream": false,
@@ -96,19 +108,19 @@ enum Models {
       ],
       "options": ["temperature": 0, "num_ctx": 16384],
     ])
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForResource = 190
-    let session = URLSession(configuration: config)
+    let session = LocalEndpoint.session(timeout: 190)
     defer { session.invalidateAndCancel() }
     let (data, response): (Data, URLResponse)
     do { (data, response) = try await session.data(for: request) } catch {
+      try Task.checkCancellation()
       throw VoiceError.message(
         "Cannot reach the local coding model. Run ollama serve, then ollama pull \(settings.codingModel). \(error.localizedDescription)"
       )
     }
+    try Task.checkCancellation()
     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
       throw VoiceError.message(
-        "Ollama could not generate code. Check that \(settings.codingModel) is installed. \(String(decoding: data.prefix(500), as: UTF8.self))"
+        "Ollama could not generate code. Check the local address and that \(settings.codingModel) is installed."
       )
     }
     struct Response: Decodable {
@@ -126,8 +138,8 @@ enum Neovim {
   private static func evaluate(_ lua: String, settings: Settings) async throws -> String {
     let expression = LuaExpression.vim(lua)
     return try await ShellFreeProcess.run(
-      executable: settings.nvim,
-      arguments: ["--server", settings.socket, "--remote-expr", expression], timeout: 5)
+      executable: settings.neovimPath,
+      arguments: ["--server", settings.socketPath, "--remote-expr", expression], timeout: 5)
   }
 
   static func capture(settings: Settings) async throws -> EditorContext {
@@ -154,7 +166,14 @@ enum Neovim {
   }
 }
 
-@MainActor final class Recorder {
+@MainActor protocol RecordingDevice {
+  var level: Float { get }
+  func start() async throws
+  func stop() throws -> URL
+  func cleanup()
+}
+
+@MainActor final class Recorder: RecordingDevice {
   private var recorder: AVAudioRecorder?
   private var folder: URL?
   var level: Float {
@@ -163,7 +182,12 @@ enum Neovim {
   }
 
   func start() async throws {
-    guard await AVCaptureDevice.requestAccess(for: .audio) else {
+    try Task.checkCancellation()
+    let allowed: Bool = try await CancellableCallback.wait { callback in
+      AVCaptureDevice.requestAccess(for: .audio, completionHandler: callback)
+    }
+    try Task.checkCancellation()
+    guard allowed else {
       throw VoiceError.message(
         "Enable VoiceCode in System Settings > Privacy & Security > Microphone, then try again.")
     }
@@ -204,55 +228,75 @@ enum Neovim {
 
 @MainActor struct PasteTarget {
   let app: NSRunningApplication
-  let element: AXUIElement?
-  let selectedText: String
-  let refusal: PasteRefusal?
+  private let focus: PasteFocus<AXUIElement>
+  private let selection: PasteSelection
+  var selectedText: String { selection.text }
+  var refusal: PasteRefusal? { focus.refusal }
 
   static func capture() -> PasteTarget? {
     guard let app = NSWorkspace.shared.frontmostApplication,
       app.processIdentifier != ProcessInfo.processInfo.processIdentifier
     else { return nil }
-    let application = AXUIElementCreateApplication(app.processIdentifier)
-    var value: CFTypeRef?
-    AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value)
-    let element: AXUIElement? = value.flatMap {
-      CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil
-    }
-    var selected: CFTypeRef?
-    if let element {
-      AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected)
-    }
-    return PasteTarget(
-      app: app, element: element, selectedText: String((selected as? String ?? "").prefix(8000)),
-      refusal: PasteEligibility.refusal(for: field(of: element, in: app)))
+    let focus = currentFocus(in: app)
+    return PasteTarget(app: app, focus: focus, selection: focus.selection(read: readSelection))
   }
 
-  private static func field(of element: AXUIElement?, in app: NSRunningApplication)
-    -> FocusedField
-  {
-    var subrole: CFTypeRef?
-    if let element {
-      AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+  private static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
+      return nil
     }
-    return FocusedField(
-      bundleIdentifier: app.bundleIdentifier, subrole: subrole as? String,
-      accessibilityTrusted: AXIsProcessTrusted())
+    return value
+  }
+
+  private static func focusedElement(_ name: String, in application: AXUIElement) -> AXUIElement? {
+    guard let value = attribute(name, of: application),
+      CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return nil }
+    return (value as! AXUIElement)
+  }
+
+  private static func currentFocus(in app: NSRunningApplication) -> PasteFocus<AXUIElement> {
+    let trusted = AXIsProcessTrusted()
+    func field(_ subrole: String?) -> FocusedField {
+      FocusedField(
+        bundleIdentifier: app.bundleIdentifier, subrole: subrole, accessibilityTrusted: trusted)
+    }
+    guard PasteEligibility.refusal(for: field(nil)) == nil else {
+      return PasteFocus(field: field(nil), window: nil, element: nil)
+    }
+    let application = AXUIElementCreateApplication(app.processIdentifier)
+    let element = focusedElement(kAXFocusedUIElementAttribute, in: application)
+    let window = focusedElement(kAXFocusedWindowAttribute, in: application)
+    let subrole = element.flatMap { attribute(kAXSubroleAttribute, of: $0) as? String }
+    return PasteFocus(field: field(subrole), window: window, element: element)
+  }
+
+  private static func readSelection(_ element: AXUIElement) -> PasteSelection {
+    let text = attribute(kAXSelectedTextAttribute, of: element) as? String
+    var range: NSRange?
+    var bounds = CFRange()
+    if let value = attribute(kAXSelectedTextRangeAttribute, of: element),
+      CFGetTypeID(value) == AXValueGetTypeID(),
+      AXValueGetValue(value as! AXValue, .cfRange, &bounds),
+      bounds.location >= 0, bounds.length >= 0
+    {
+      range = NSRange(location: bounds.location, length: bounds.length)
+    }
+    return PasteSelection(text: text, range: range)
+  }
+
+  private func validateApplication() throws {
+    guard !app.isTerminated,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    else {
+      throw VoiceError.message("Focus changed. Copy the result from VoiceCode.")
+    }
   }
 
   func validateFocus() throws {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-      throw VoiceError.message(
-        "Focus changed. Your result is ready in VoiceCode; copy it when you are ready.")
-    }
-    if let element {
-      var current: CFTypeRef?
-      AXUIElementCopyAttributeValue(
-        AXUIElementCreateApplication(app.processIdentifier),
-        kAXFocusedUIElementAttribute as CFString, &current)
-      guard let current, CFEqual(element, current) else {
-        throw VoiceError.message("The focused text field changed. Copy the result from VoiceCode.")
-      }
-    }
+    try validateApplication()
+    try focus.validate(Self.currentFocus(in: app), captured: selection, read: Self.readSelection)
   }
 
   func paste(_ text: String) async throws {
@@ -260,14 +304,6 @@ enum Neovim {
       throw VoiceError.message(PasteRefusal.accessibilityDisabled.rawValue)
     }
     try validateFocus()
-    let board = NSPasteboard.general
-    let saved =
-      board.pasteboardItems?.map { item in
-        item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-      } ?? []
-    board.clearContents()
-    board.setString(text, forType: .string)
-    let change = board.changeCount
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
       let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
     else {
@@ -275,17 +311,11 @@ enum Neovim {
     }
     down.flags = .maskCommand
     up.flags = .maskCommand
-    down.post(tap: .cghidEventTap)
-    up.post(tap: .cghidEventTap)
-    try await Task.sleep(for: .milliseconds(1200))
-    if board.changeCount == change {
-      board.clearContents()
-      let items = saved.map { entries in
-        let item = NSPasteboardItem()
-        for (type, data) in entries { item.setData(data, forType: type) }
-        return item
-      }
-      board.writeObjects(items)
+    try await PasteboardDelivery.paste(text, on: .general, validate: validateFocus) {
+      // Accessibility queries can block while the user switches applications.
+      try validateApplication()
+      down.post(tap: .cghidEventTap)
+      up.post(tap: .cghidEventTap)
     }
   }
 }

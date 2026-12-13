@@ -78,3 +78,30 @@ private let sample = EditorContext(
   }
   #expect(outcome.context == nil && outcome.notice == nil)
 }
+
+@Test func optionalContextCancellationStopsInsteadOfDegrading() async {
+  await #expect(throws: CancellationError.self) {
+    try await ContextLoader.load(.optional) { throw CancellationError() }
+  }
+}
+
+@Test func cancelledContextCannotContinueToMicrophonePreparation() async {
+  let task = Task {
+    withUnsafeCurrentTask { $0?.cancel() }
+    return try await ContextLoader.load(.none) {
+      Issue.record("Cancelled operations must not capture context")
+      return sample
+    }
+  }
+  await #expect(throws: CancellationError.self) { try await task.value }
+}
+
+@Test func contextArrivingAfterCancellationCannotContinue() async {
+  let task = Task {
+    try await ContextLoader.load(.optional) {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return sample
+    }
+  }
+  await #expect(throws: CancellationError.self) { try await task.value }
+}

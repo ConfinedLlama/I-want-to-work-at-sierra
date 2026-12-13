@@ -82,6 +82,12 @@ enum Models {
     clarifications: [ClarificationTurn] = []
   ) async throws -> CodeReply {
     try Task.checkCancellation()
+    if clarifications.isEmpty,
+      let question = CodeReply.variableQuestion(
+        instruction: instruction, context: context, selectedText: selectedText)
+    {
+      return question
+    }
     var request = URLRequest(url: try LocalEndpoint.chatURL(settings.ollama))
     request.httpMethod = "POST"
     request.timeoutInterval = 180

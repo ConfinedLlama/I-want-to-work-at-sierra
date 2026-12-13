@@ -25,7 +25,10 @@ enum Destination: String, CaseIterable {
   @Published var settings = Settings.load()
   @Published var transcript = ""
   @Published var result = ""
-  @Published var message = "Press Control + Option + Space in any text field."
+  @Published var message = "Tap the recording shortcut in a text field, or hold it while you speak."
+  @Published private(set) var shortcutPreset = ShortcutPreset.saved()
+  @Published private(set) var shortcutWarning: String?
+  @Published private(set) var shortcutsAvailable = false
   @Published var isError = false
   @Published var context: EditorContext?
   @Published var contextNotice: String?
@@ -58,12 +61,24 @@ enum Destination: String, CaseIterable {
   var busy: Bool { phase != .ready }
   var canCancel: Bool { busy && phase != .delivering && phase != .cancelling }
 
-  func installShortcuts() {
+  func installShortcuts(_ choice: ShortcutPreset? = nil) {
+    guard !busy else { return }
+    let preset = choice ?? shortcutPreset
     do {
-      try GlobalShortcuts.shared.install { [weak self] key, down, time in
+      try GlobalShortcuts.shared.install(preset) { [weak self] key, down, time in
         self?.shortcut(key, down: down, time: time)
       }
-    } catch { fail(error) }
+      if preset != shortcutPreset {
+        pressedKeys.removeAll()
+        holdStartedAt = nil
+        shortcutPreset = preset
+        UserDefaults.standard.set(preset.rawValue, forKey: "shortcutPreset")
+      }
+      shortcutsAvailable = true
+      shortcutWarning = nil
+    } catch {
+      shortcutWarning = error.localizedDescription
+    }
   }
 
   func shortcut(_ key: ShortcutKey, down: Bool, time: TimeInterval) {

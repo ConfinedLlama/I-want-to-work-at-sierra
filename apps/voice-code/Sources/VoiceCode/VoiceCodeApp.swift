@@ -89,8 +89,13 @@ struct Dashboard: View {
           )
           .font(.headline).foregroundStyle(model.phase == .recording ? .red : .indigo)
           Spacer()
-          Text("Tap or hold  ⌃ ⌥ Space").font(.callout).foregroundStyle(.secondary)
-            .accessibilityLabel("Tap or hold Control Option Space to record")
+          if model.shortcutsAvailable {
+            Text("Tap or hold  \(model.shortcutPreset.symbols) Space").font(.callout)
+              .foregroundStyle(.secondary)
+              .accessibilityLabel("Tap or hold \(model.shortcutPreset.label) Space to record")
+          } else {
+            Label("Check shortcuts in Setup", systemImage: "keyboard").foregroundStyle(.orange)
+          }
         }
         Text(model.message).foregroundStyle(model.isError ? Color.red : Color.secondary)
           .textSelection(.enabled)
@@ -160,7 +165,11 @@ struct Dashboard: View {
           Button("Import audio", systemImage: "waveform.badge.plus") { model.importAudio() }
             .disabled(model.busy)
           Spacer()
-          Text("⌃ ⌥ P switches mode").font(.caption).foregroundStyle(.secondary)
+          if model.shortcutsAvailable {
+            Text("\(model.shortcutPreset.symbols) P switches mode").font(.caption)
+              .foregroundStyle(.secondary)
+              .accessibilityLabel("\(model.shortcutPreset.label) P switches mode")
+          }
         }
       }
       card {
@@ -190,6 +199,31 @@ struct Dashboard: View {
       card {
         SetupReadinessView(
           settings: model.settings, mode: model.mode, destination: model.destination)
+      }
+      card {
+        Text("Keyboard shortcuts").font(.headline)
+        Picker(
+          "Record and switch mode",
+          selection: Binding(
+            get: { model.shortcutPreset },
+            set: { model.installShortcuts($0) }
+          )
+        ) {
+          ForEach(ShortcutPreset.allCases, id: \.self) { preset in
+            Text(preset.label).tag(preset)
+          }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("shortcutPreset")
+        Text(
+          "Add Space to record or P to change modes. Tap Space with the modifiers to toggle recording, or hold for at least 0.3 seconds and release to finish. Changes apply immediately."
+        )
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let warning = model.shortcutWarning {
+          Label(warning, systemImage: "exclamationmark.triangle")
+            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          Button("Retry selected pair") { model.installShortcuts() }
+        }
       }
       card {
         Text("1. Allow microphone & paste").font(.headline)

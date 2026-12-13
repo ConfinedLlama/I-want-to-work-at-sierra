@@ -2,6 +2,23 @@ import AVFoundation
 import Foundation
 
 public enum SpeechInput {
+  /// Whisper imitates the formatting of its prompt. Keep the original identifiers
+  /// in EditorContext for Python, but give the speech model their spoken forms.
+  public static func whisperPrompt(identifiers: [String]) -> String? {
+    var prompt = ""
+    var seen: Set<String> = []
+    for name in identifiers.prefix(60) {
+      guard name.utf8.count <= 64 else { continue }
+      let words = name.split(separator: "_").joined(separator: " ")
+      guard !words.isEmpty, seen.insert(words).inserted else { continue }
+      let separator = prompt.isEmpty ? "" : ", "
+      // Leave room for the period, dropping whole terms in editor priority order.
+      guard prompt.utf8.count + separator.utf8.count + words.utf8.count < 384 else { break }
+      prompt += separator + words
+    }
+    return prompt.isEmpty ? nil : prompt + "."
+  }
+
   private static let noSpeech = VoiceError.message(
     "No speech detected. Try speaking closer to the microphone or choose audio with speech.")
 

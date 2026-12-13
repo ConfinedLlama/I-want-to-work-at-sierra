@@ -68,8 +68,8 @@ enum Models {
       var args = [
         "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
       ]
-      if let context, !context.identifiers.isEmpty {
-        args += ["--prompt", context.identifiers.prefix(60).joined(separator: ", ")]
+      if let context, let prompt = SpeechInput.whisperPrompt(identifiers: context.identifiers) {
+        args += ["--prompt", prompt]
       }
       _ = try await ShellFreeProcess.run(
         executable: settings.whisperPath, arguments: args, timeout: 180)

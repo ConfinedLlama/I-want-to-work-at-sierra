@@ -135,6 +135,8 @@ def main():
         "prompt": args.prompt,
         "phrases": len(rows),
         "terms_preserved": sum(row["term_present"] for row in rows),
+        # Word normalization hides accidental snake_case in otherwise correct dictation.
+        "transcripts_with_underscores": sum("_" in row["transcript"] for row in rows),
         "word_error_rate": round(
             sum(row["word_edits"] for row in rows) / total_words, 4
         ),

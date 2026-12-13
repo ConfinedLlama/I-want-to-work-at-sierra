@@ -4,6 +4,26 @@ import Testing
 
 @testable import VoiceCore
 
+@Test func whisperHintsUseSpokenWordsInEditorPriorityOrder() throws {
+  let identifiers = ["_user_count", "request__timeout", "__user_count__", "JSON", "café_total"]
+  let prompt = try #require(SpeechInput.whisperPrompt(identifiers: identifiers))
+  #expect(prompt == "user count, request timeout, JSON, café total.")
+  #expect(SpeechInput.whisperPrompt(identifiers: ["_", "___"]) == nil)
+}
+
+@Test func whisperHintsBoundBytesWithoutCuttingIdentifiers() throws {
+  let oversized = String(repeating: "x", count: 10000)
+  let values = (0..<200).map { "café_receipt_\($0)" }
+  let prompt = try #require(SpeechInput.whisperPrompt(identifiers: [oversized] + values))
+  #expect(prompt.utf8.count <= 384)
+  #expect(prompt.hasSuffix("."))
+  let phrases = String(prompt.dropLast()).components(separatedBy: ", ")
+  #expect(phrases.first == "café receipt 0")
+  #expect(phrases == phrases.indices.map { "café receipt \($0)" })
+  let small = try #require(SpeechInput.whisperPrompt(identifiers: (0..<200).map { "n\($0)" }))
+  #expect(small.components(separatedBy: ", ").count == 60)
+}
+
 // Recorder and the import converter both produce 16-bit, 16 kHz mono PCM.
 private func recording(_ samples: [Int16]) throws -> URL {
   let url = FileManager.default.temporaryDirectory.appendingPathComponent(

@@ -19,22 +19,24 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Cancellation during preparation, transcription, and generation, with child-process termination and cleanup.
 - [x] Exact Unicode visual selections and stale-anchor rejection in Neovim.
 - [x] Shared preview and insertion pipeline with cancellation and clarification regression coverage.
+- [x] Tap or hold to record, three shortcut presets and rollback if either shortcut conflicts.
+- [x] Silence filtering, spoken identifier hints and a repeatable offline Whisper evaluation.
+- [x] Focused-field and clipboard checks across failed, interrupted and successful paste attempts.
+- [x] Cursor-centered Unicode excerpts, nearby Python name ranking and protection against renamed or retyped buffers.
+- [x] Preview-only answers to Python questions using the original context, with a local check for ambiguous counter updates.
 
 ## Next priorities
 
 1. Verify physical keyboard shortcuts, live microphone capture, and actual cross-app paste after the user grants macOS permissions.
    Synthetic shortcut attempts did not demonstrate activation, so this remains unverified.
-   Extend deterministic pipeline coverage to actual recording and cross-app delivery transitions.
-2. Improve executable/model discovery across installations and guide Neovim session connection beyond the existing readiness checks and file pickers.
-3. Add configurable shortcuts and hold-to-record behavior while retaining tap-to-toggle.
-4. Reject silent recordings and measure speech accuracy on a small, explicit coding vocabulary corpus.
-5. Keep the Whisper model warm and measure end-to-end latency before and after the change.
-6. Strengthen focused-field tracking and clipboard restoration across representative chat apps and editors.
-7. Select among multiple Neovim sessions and show exactly which session supplies context and receives insertion.
-8. Improve scope-aware identifier resolution using editor symbols or syntax trees, with explicit context limits.
-9. Validate Python syntax without executing generated code and provide an actionable recovery path for invalid output.
-10. Support follow-up answers to clarification questions while retaining the original instruction and context snapshot.
-11. Add accessible status announcements, keyboard navigation checks, and recoverable permission/device errors.
+   Check both recording gestures and the three modifier pairs in a disposable text field.
+2. Recheck picker completion and audio import cancellation, and improve executable and model discovery.
+3. Measure end-to-end latency and evaluate keeping Whisper warm against memory use and cancellation cost.
+4. Broaden recognition tests to real speakers, quiet speech, room noise and different languages with consent.
+5. Select among multiple Neovim sessions and show exactly which session supplies context and receives insertion.
+6. Evaluate editor symbols or syntax trees for Python bindings that the indentation heuristic misses.
+7. Validate Python syntax without executing generated code and provide an actionable recovery path for invalid output.
+8. Add accessible status announcements, keyboard navigation checks and recoverable permission or device errors.
 
 ## Evidence and boundaries
 
@@ -51,5 +53,19 @@ Behavioral regressions reproduce swallowed context cancellation, whitespace-only
 The callback bridge is tested with delayed and racing callbacks; the real microphone permission dialog was not exercised.
 Child-process cancellation controls the direct command process, not arbitrary subprocess trees.
 The complete physical recording and cross-app paste workflow remains the first verification priority.
+
+On December 13, 2026, whisper.cpp 1.9.6 with large-v3-turbo produced words from silence before the signal check.
+The new check rejected five silent, near-silent, constant or click inputs before launching Whisper.
+With eight synthetic Samantha clips at 175 words per minute, raw identifier hints produced underscores in seven transcripts.
+Spoken hints reduced that to zero and retained all eight target terms.
+The no-hint baseline had a median CLI time of 1,004 ms on the test Mac.
+These measurements cover one synthetic voice and one model.
+
+In a disposable Neovim session, Qwen 2.5 Coder 7B guessed `user_count` for “increment the count by two” with two counters in scope.
+After adding the ambiguity check, answering with either name returned the matching preview and left the buffer unchanged.
+Local checks passed with 93 Swift tests, 124 headless Neovim checks and 328 TypeScript tests.
+The shortcut, recorder and focus tests use simulated events or devices, and the clipboard tests use private pasteboards.
+Offscreen renders covered the clarification and shortcut controls.
+These checks leave live microphone, physical shortcut and cross-app paste behavior unverified.
 
 Read the current code and rerun relevant checks before relying on these dated results.

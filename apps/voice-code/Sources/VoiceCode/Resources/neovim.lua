@@ -56,7 +56,10 @@ end
 function M.apply(path)
   local payload = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   local before, now = payload.context, M.capture()
-  for _, key in ipairs({ "buffer", "window", "changedtick", "row", "column", "mode", "selection", "selectionState" }) do
+  -- Renaming a file or changing its language does not increment changedtick.
+  for _, key in ipairs({
+    "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState",
+  }) do
     if before[key] ~= now[key] then
       error("Neovim changed while generating. Output is available in VoiceCode; nothing was inserted.")
     end

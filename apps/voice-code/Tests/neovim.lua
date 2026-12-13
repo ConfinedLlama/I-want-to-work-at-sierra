@@ -56,6 +56,24 @@ vim.cmd("enew!")
 ok = apply(snapshot, "must_not_appear")
 check(not ok, "Reject switched buffer")
 
+for _, change in ipairs({ "rename", "language" }) do
+  reset()
+  vim.api.nvim_buf_set_name(0, vim.fn.tempname() .. ".py")
+  snapshot = bridge.capture()
+  if change == "rename" then
+    vim.cmd("file " .. vim.fn.fnameescape(vim.fn.tempname() .. ".py"))
+  else
+    vim.bo.filetype = "lua"
+  end
+  local revised = bridge.capture()
+  check(revised.buffer == snapshot.buffer and revised.changedtick == snapshot.changedtick,
+    change .. " leaves the buffer number and text revision unchanged")
+  ok, result = apply(snapshot, "must_not_appear")
+  check(not ok and tostring(result):find("Neovim changed", 1, true),
+    "Reject a stale context after " .. change)
+  check(vim.api.nvim_get_current_line() == "", change .. " does not paste into the new context")
+end
+
 reset()
 snapshot = bridge.capture()
 ok, result = apply(snapshot, "print('é 🐍')\n# <Esc>:quit!<CR>")

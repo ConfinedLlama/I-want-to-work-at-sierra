@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct FocusedField: Sendable, Equatable {
@@ -78,6 +79,49 @@ public enum ContextLoader {
           notice:
             "Neovim context unavailable, continuing without it. \(error.localizedDescription)")
       }
+    }
+  }
+}
+
+public struct PasteSelection: Equatable {
+  public let text: String
+  private let range: NSRange?
+  private let digest: SHA256.Digest?
+
+  public init(text: String?, range: NSRange?) {
+    // Keep model context bounded, but detect edits anywhere in a longer selection.
+    self.text = String((text ?? "").prefix(8000))
+    self.range = range
+    digest = text.map { SHA256.hash(data: Data($0.utf8)) }
+  }
+}
+
+public struct PasteFocus<Identity: Equatable> {
+  public let refusal: PasteRefusal?
+  private let window: Identity?
+  private let element: Identity?
+
+  public init(field: FocusedField, window: Identity?, element: Identity?) {
+    refusal = PasteEligibility.refusal(for: field)
+    self.window = window
+    self.element = element
+  }
+
+  public func selection(read: (Identity) -> PasteSelection) -> PasteSelection {
+    guard refusal == nil, let element else { return PasteSelection(text: nil, range: nil) }
+    return read(element)
+  }
+
+  public func validate(
+    _ current: Self, captured: PasteSelection, read: (Identity) -> PasteSelection
+  ) throws {
+    if let refusal = refusal ?? current.refusal { throw VoiceError.message(refusal.rawValue) }
+    guard window == current.window, element == current.element else {
+      throw VoiceError.message(
+        "The focused window or field changed. Copy the result from VoiceCode.")
+    }
+    guard captured == current.selection(read: read) else {
+      throw VoiceError.message("The cursor or selection changed. Copy the result from VoiceCode.")
     }
   }
 }

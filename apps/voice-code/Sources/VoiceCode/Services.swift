@@ -219,55 +219,75 @@ enum Neovim {
 
 @MainActor struct PasteTarget {
   let app: NSRunningApplication
-  let element: AXUIElement?
-  let selectedText: String
-  let refusal: PasteRefusal?
+  private let focus: PasteFocus<AXUIElement>
+  private let selection: PasteSelection
+  var selectedText: String { selection.text }
+  var refusal: PasteRefusal? { focus.refusal }
 
   static func capture() -> PasteTarget? {
     guard let app = NSWorkspace.shared.frontmostApplication,
       app.processIdentifier != ProcessInfo.processInfo.processIdentifier
     else { return nil }
-    let application = AXUIElementCreateApplication(app.processIdentifier)
-    var value: CFTypeRef?
-    AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value)
-    let element: AXUIElement? = value.flatMap {
-      CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil
-    }
-    var selected: CFTypeRef?
-    if let element {
-      AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected)
-    }
-    return PasteTarget(
-      app: app, element: element, selectedText: String((selected as? String ?? "").prefix(8000)),
-      refusal: PasteEligibility.refusal(for: field(of: element, in: app)))
+    let focus = currentFocus(in: app)
+    return PasteTarget(app: app, focus: focus, selection: focus.selection(read: readSelection))
   }
 
-  private static func field(of element: AXUIElement?, in app: NSRunningApplication)
-    -> FocusedField
-  {
-    var subrole: CFTypeRef?
-    if let element {
-      AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+  private static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
+      return nil
     }
-    return FocusedField(
-      bundleIdentifier: app.bundleIdentifier, subrole: subrole as? String,
-      accessibilityTrusted: AXIsProcessTrusted())
+    return value
+  }
+
+  private static func focusedElement(_ name: String, in application: AXUIElement) -> AXUIElement? {
+    guard let value = attribute(name, of: application),
+      CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return nil }
+    return (value as! AXUIElement)
+  }
+
+  private static func currentFocus(in app: NSRunningApplication) -> PasteFocus<AXUIElement> {
+    let trusted = AXIsProcessTrusted()
+    func field(_ subrole: String?) -> FocusedField {
+      FocusedField(
+        bundleIdentifier: app.bundleIdentifier, subrole: subrole, accessibilityTrusted: trusted)
+    }
+    guard PasteEligibility.refusal(for: field(nil)) == nil else {
+      return PasteFocus(field: field(nil), window: nil, element: nil)
+    }
+    let application = AXUIElementCreateApplication(app.processIdentifier)
+    let element = focusedElement(kAXFocusedUIElementAttribute, in: application)
+    let window = focusedElement(kAXFocusedWindowAttribute, in: application)
+    let subrole = element.flatMap { attribute(kAXSubroleAttribute, of: $0) as? String }
+    return PasteFocus(field: field(subrole), window: window, element: element)
+  }
+
+  private static func readSelection(_ element: AXUIElement) -> PasteSelection {
+    let text = attribute(kAXSelectedTextAttribute, of: element) as? String
+    var range: NSRange?
+    var bounds = CFRange()
+    if let value = attribute(kAXSelectedTextRangeAttribute, of: element),
+      CFGetTypeID(value) == AXValueGetTypeID(),
+      AXValueGetValue(value as! AXValue, .cfRange, &bounds),
+      bounds.location >= 0, bounds.length >= 0
+    {
+      range = NSRange(location: bounds.location, length: bounds.length)
+    }
+    return PasteSelection(text: text, range: range)
+  }
+
+  private func validateApplication() throws {
+    guard !app.isTerminated,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    else {
+      throw VoiceError.message("Focus changed. Copy the result from VoiceCode.")
+    }
   }
 
   func validateFocus() throws {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-      throw VoiceError.message(
-        "Focus changed. Your result is ready in VoiceCode; copy it when you are ready.")
-    }
-    if let element {
-      var current: CFTypeRef?
-      AXUIElementCopyAttributeValue(
-        AXUIElementCreateApplication(app.processIdentifier),
-        kAXFocusedUIElementAttribute as CFString, &current)
-      guard let current, CFEqual(element, current) else {
-        throw VoiceError.message("The focused text field changed. Copy the result from VoiceCode.")
-      }
-    }
+    try validateApplication()
+    try focus.validate(Self.currentFocus(in: app), captured: selection, read: Self.readSelection)
   }
 
   func paste(_ text: String) async throws {
@@ -283,6 +303,8 @@ enum Neovim {
     down.flags = .maskCommand
     up.flags = .maskCommand
     try await PasteboardDelivery.paste(text, on: .general, validate: validateFocus) {
+      // Accessibility queries can block while the user switches applications.
+      try validateApplication()
       down.post(tap: .cghidEventTap)
       up.post(tap: .cghidEventTap)
     }

@@ -102,9 +102,7 @@ enum Models {
       ],
       "options": ["temperature": 0, "num_ctx": 16384],
     ])
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForResource = 190
-    let session = URLSession(configuration: config)
+    let session = LocalEndpoint.session(timeout: 190)
     defer { session.invalidateAndCancel() }
     let (data, response): (Data, URLResponse)
     do { (data, response) = try await session.data(for: request) } catch {
@@ -116,7 +114,7 @@ enum Models {
     try Task.checkCancellation()
     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
       throw VoiceError.message(
-        "Ollama could not generate code. Check that \(settings.codingModel) is installed. \(String(decoding: data.prefix(500), as: UTF8.self))"
+        "Ollama could not generate code. Check the local address and that \(settings.codingModel) is installed."
       )
     }
     struct Response: Decodable {

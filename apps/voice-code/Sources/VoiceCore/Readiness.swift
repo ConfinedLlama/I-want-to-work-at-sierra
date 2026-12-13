@@ -72,11 +72,7 @@ public enum OllamaReadiness {
     request.httpMethod = "GET"
     request.timeoutInterval = timeout
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.timeoutIntervalForRequest = timeout
-    configuration.timeoutIntervalForResource = timeout
-    let session = URLSession(
-      configuration: configuration, delegate: NoReadinessRedirects(), delegateQueue: nil)
+    let session = LocalEndpoint.session(timeout: timeout)
     defer { session.invalidateAndCancel() }
     do {
       let (bytes, response) = try await session.bytes(for: request)
@@ -126,13 +122,23 @@ public enum OllamaReadiness {
   }
 }
 
-private final class NoReadinessRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+extension LocalEndpoint {
+  public static func session(timeout: TimeInterval) -> URLSession {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = timeout
+    configuration.timeoutIntervalForResource = timeout
+    return URLSession(
+      configuration: configuration, delegate: NoModelRedirects(), delegateQueue: nil)
+  }
+}
+
+private final class NoModelRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
-    // A localhost diagnostic must never follow a redirect to another service.
+    // A 307/308 could otherwise replay the entire editor context to a different service.
     completionHandler(nil)
   }
 }

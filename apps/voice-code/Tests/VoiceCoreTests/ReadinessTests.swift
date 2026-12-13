@@ -137,7 +137,7 @@ import Testing
 }
 
 /// A real HTTP server restricted to loopback, with no dependence on installed model services.
-private final class ReadinessHTTPFixture: @unchecked Sendable {
+final class ReadinessHTTPFixture: @unchecked Sendable {
   private let listener: NWListener
   private let queue = DispatchQueue(label: "voicecode.readiness.fixture")
   private let lock = NSLock()
@@ -205,18 +205,31 @@ private final class ReadinessHTTPFixture: @unchecked Sendable {
       }
       var request = collected
       if let data { request.append(data) }
-      if let text = String(data: request, encoding: .utf8), text.contains("\r\n\r\n") {
+      if let boundary = request.range(of: Data("\r\n\r\n".utf8)),
+        let head = String(data: request[..<boundary.lowerBound], encoding: .utf8),
+        request.count - boundary.upperBound >= Self.contentLength(head),
+        let text = String(data: request, encoding: .utf8)
+      {
         self.lock.withLock { self.capturedRequests.append(text) }
         self.queue.asyncAfter(deadline: .now() + self.delay) {
           connection.send(
             content: self.response, completion: .contentProcessed { _ in connection.cancel() })
         }
-      } else if error == nil && !done && request.count < 65_536 {
+      } else if error == nil && !done && request.count < 512 * 1024 {
         self.receive(connection, collected: request)
       } else {
         connection.cancel()
       }
     }
+  }
+
+  private static func contentLength(_ head: String) -> Int {
+    let line = head.components(separatedBy: "\r\n").first {
+      $0.lowercased().hasPrefix("content-length:")
+    }
+    return line.flatMap {
+      Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces))
+    } ?? 0
   }
 
   func stop() {

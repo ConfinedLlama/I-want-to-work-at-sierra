@@ -63,7 +63,7 @@ These measurements cover one synthetic voice and one model.
 
 In a disposable Neovim session, Qwen 2.5 Coder 7B guessed `user_count` for “increment the count by two” with two counters in scope.
 After adding the ambiguity check, answering with either name returned the matching preview and left the buffer unchanged.
-Local checks passed with 93 Swift tests, 124 headless Neovim checks and 328 TypeScript tests.
+Local checks passed with 95 Swift tests, 124 headless Neovim checks and 328 TypeScript tests.
 The shortcut, recorder and focus tests use simulated events or devices, and the clipboard tests use private pasteboards.
 Offscreen renders covered the clarification and shortcut controls.
 These checks leave live microphone, physical shortcut and cross-app paste behavior unverified.

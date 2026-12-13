@@ -159,9 +159,54 @@ reset()
 snapshot = bridge.capture()
 check(snapshot.selectionState == nil, "Normal-mode context stays compatible with legacy snapshots")
 
+local crowded = {}
+for i = 1, 250 do crowded[i] = "value_" .. i .. " = '" .. string.rep("猫", 100) .. "'" end
+crowded[125] = "    account_total += 1"
+reset(crowded)
+vim.api.nvim_win_set_cursor(0, { 125, 6 })
+snapshot = bridge.capture()
+local excerpt = vim.split(snapshot.code, "\n", { plain = true })
+local last = snapshot.startLine + #excerpt - 1
+check(#snapshot.code <= 24000 and snapshot.startLine < 125 and last > 125,
+  "Fit complete code lines on both sides of the cursor into the byte budget")
+check(snapshot.code == table.concat(crowded, "\n", snapshot.startLine, last),
+  "The excerpt is contiguous and keeps Unicode intact")
+check(snapshot.column == 6 and excerpt[126 - snapshot.startLine] == crowded[125],
+  "The original byte column still points into the correct source line")
+check(vim.tbl_contains(snapshot.identifiers, "account_total"), "Keep nearby identifiers in large files")
+ok, result = apply(snapshot, "example")
+check(ok and vim.api.nvim_get_current_line():find("example", 1, true),
+  "Allow insertion into a bounded large-file snapshot")
+
+local oversized = string.rep("🐍", 6001)
+reset({ "before", oversized, "left", "cursor", "right", oversized, "after" })
+vim.api.nvim_win_set_cursor(0, { 4, 0 })
+snapshot = bridge.capture()
+check(snapshot.startLine == 3 and snapshot.code == "left\ncursor\nright",
+  "Stop each side at the first line that cannot fit")
+vim.cmd("normal! ggV3j")
+ok, result = pcall(bridge.capture)
+check(not ok and tostring(result):find("Selection is too large", 1, true),
+  "Never silently crop a Visual selection to the smaller excerpt")
+vim.cmd("normal! \27")
+vim.api.nvim_win_set_cursor(0, { 2, 4 })
+ok, result = pcall(bridge.capture)
+check(not ok and tostring(result):find("cursor line", 1, true),
+  "Refuse a cursor line that would require truncating byte columns")
+reset({ string.rep("猫", 8000) })
+check(#bridge.capture().code == 24000, "Accept exactly 24,000 UTF-8 bytes")
+reset({ "first", string.rep("x", 23994) })
+check(bridge.capture().startLine == 1, "Count the newline between two lines exactly once")
+reset({ "first", string.rep("x", 23995) })
+check(bridge.capture().startLine == 2, "A newline that would overflow the budget excludes its line")
+
 local many_lines = {}
-for i = 1, 201 do many_lines[i] = "line" end
+for i = 1, 301 do many_lines[i] = "line" .. i end
 reset(many_lines)
+vim.api.nvim_win_set_cursor(0, { 151, 0 })
+snapshot = bridge.capture()
+check(snapshot.startLine == 51 and snapshot.code == table.concat(many_lines, "\n", 51, 251),
+  "Preserve the 100-line radius in each direction for short lines")
 vim.cmd("normal! ggV199j")
 check(pcall(bridge.capture), "Accept exactly 200 selected lines")
 vim.cmd("normal! j")

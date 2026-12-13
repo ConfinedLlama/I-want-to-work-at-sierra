@@ -1,16 +1,43 @@
 -- Loaded over Neovim's local RPC socket. No user configuration changes required.
 local M = {}
 
+local max_bytes = 24000
+
+-- Only fetch whole lines, so startLine and the cursor's byte column stay exact.
+-- col(..., "$") counts UTF-8 bytes plus one for the separator between lines.
+local function excerpt(buf, row)
+  local first, last = row, row
+  local top = math.max(1, row - 100)
+  local bottom = math.min(vim.api.nvim_buf_line_count(buf), row + 100)
+  local remaining = max_bytes - (vim.fn.col({ row, "$" }) - 1)
+  if remaining < 0 then error("The cursor line exceeds 24,000 bytes. Move to a shorter line.") end
+  while first > top or last < bottom do
+    if first > top then
+      local cost = vim.fn.col({ first - 1, "$" })
+      if cost <= remaining then
+        first, remaining = first - 1, remaining - cost
+      else
+        top = first
+      end
+    end
+    if last < bottom then
+      local cost = vim.fn.col({ last + 1, "$" })
+      if cost <= remaining then
+        last, remaining = last + 1, remaining - cost
+      else
+        bottom = last
+      end
+    end
+  end
+  return first, vim.api.nvim_buf_get_lines(buf, first - 1, last, true)
+end
+
 function M.capture()
   local buf = vim.api.nvim_get_current_buf()
   if vim.bo[buf].buftype ~= "" then error("Open a normal code buffer first") end
   local cursor = vim.api.nvim_win_get_cursor(0)
-  local total = vim.api.nvim_buf_line_count(buf)
-  local first = math.max(0, cursor[1] - 101)
-  local last = math.min(total, cursor[1] + 100)
-  local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
+  local first, lines = excerpt(buf, cursor[1])
   local code = table.concat(lines, "\n")
-  if #code > 24000 then error("Nearby code is too large; move to a smaller buffer") end
   local seen, identifiers, files = {}, {}, {}
   for name in code:gmatch("[%a_][%w_]*") do
     if not seen[name] and #identifiers < 200 then
@@ -38,7 +65,7 @@ function M.capture()
     -- Let Neovim resolve byte columns, Unicode, reversed and exclusive selections.
     selection = table.concat(vim.fn.getregion(anchor, endpoint, { type = mode }), "\n")
     if mode == "V" then selection = selection .. "\n" end
-    if #selection > 24000 then error("Selection is too large") end
+    if #selection > max_bytes then error("Selection is too large") end
     -- Text alone cannot identify an anchor change, especially in linewise mode.
     -- Encode a stable array as a string so the app can round-trip it unchanged.
     selection_state = vim.json.encode({ anchor, endpoint, vim.o.selection, vim.wo.virtualedit })
@@ -48,7 +75,7 @@ function M.capture()
     buffer = buf, window = vim.api.nvim_get_current_win(),
     changedtick = vim.api.nvim_buf_get_changedtick(buf),
     row = cursor[1], column = cursor[2], mode = mode,
-    startLine = first + 1, code = code, selection = selection, selectionState = selection_state,
+    startLine = first, code = code, selection = selection, selectionState = selection_state,
     identifiers = identifiers, openFiles = files,
   }
 end

@@ -26,8 +26,8 @@ enum Destination: String, CaseIterable {
   @Published var transcript = ""
   @Published var result = ""
   @Published var message = "Tap the recording shortcut in a text field, or hold it while you speak."
-  @Published private(set) var shortcutPreset = ShortcutPreset.saved()
-  @Published private(set) var shortcutWarning: String?
+  @Published private(set) var shortcutPreset: ShortcutPreset
+  @Published private(set) var shortcutConflict: ShortcutConflict?
   @Published private(set) var shortcutsAvailable = false
   @Published var isError = false
   @Published var context: EditorContext?
@@ -51,11 +51,18 @@ enum Destination: String, CaseIterable {
   private var overlay: NSPanel?
   private var operation: Task<Void, Never>?
   private let captureTarget: @MainActor () -> PasteTarget?
+  private let shortcutInstaller: any ShortcutInstalling
+  private let shortcutDefaults: UserDefaults
   init(
     captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture,
     recorder: any RecordingDevice = Recorder(),
+    shortcutInstaller: any ShortcutInstalling = GlobalShortcuts.shared,
+    shortcutDefaults: UserDefaults = .standard,
     presentOverlay: @escaping @MainActor (AppModel) -> Void = { $0.showOverlay() }
   ) {
+    self.shortcutInstaller = shortcutInstaller
+    self.shortcutDefaults = shortcutDefaults
+    shortcutPreset = ShortcutPreset.saved(in: shortcutDefaults)
     self.recorder = recorder
     self.presentOverlay = presentOverlay
     self.captureTarget = captureTarget
@@ -65,21 +72,22 @@ enum Destination: String, CaseIterable {
 
   func installShortcuts(_ choice: ShortcutPreset? = nil) {
     guard !busy else { return }
-    let preset = choice ?? shortcutPreset
+    // Keep the picker on the working pair while retrying the last rejected pair.
+    let preset = choice ?? shortcutConflict?.preset ?? shortcutPreset
     do {
-      try GlobalShortcuts.shared.install(preset) { [weak self] key, down, time in
+      try shortcutInstaller.install(preset) { [weak self] key, down, time in
         self?.shortcut(key, down: down, time: time)
       }
       if preset != shortcutPreset {
         pressedKeys.removeAll()
         holdStartedAt = nil
         shortcutPreset = preset
-        UserDefaults.standard.set(preset.rawValue, forKey: "shortcutPreset")
+        shortcutDefaults.set(preset.rawValue, forKey: "shortcutPreset")
       }
       shortcutsAvailable = true
-      shortcutWarning = nil
+      shortcutConflict = nil
     } catch {
-      shortcutWarning = error.localizedDescription
+      shortcutConflict = ShortcutConflict(preset: preset, message: error.localizedDescription)
     }
   }
 

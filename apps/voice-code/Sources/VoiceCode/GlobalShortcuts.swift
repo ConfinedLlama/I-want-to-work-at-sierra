@@ -71,7 +71,18 @@ enum ShortcutPreset: String, CaseIterable {
   }
 }
 
-@MainActor final class GlobalShortcuts {
+struct ShortcutConflict {
+  let preset: ShortcutPreset
+  let message: String
+}
+
+@MainActor protocol ShortcutInstalling {
+  func install(
+    _ preset: ShortcutPreset, trigger: @escaping (ShortcutKey, Bool, TimeInterval) -> Void
+  ) throws
+}
+
+@MainActor final class GlobalShortcuts: ShortcutInstalling {
   static let shared = GlobalShortcuts()
   private init() {}
 

@@ -66,6 +66,7 @@ Releasing a longer hold before the microphone is ready cancels that recording.
 Under **Setup > Keyboard shortcuts**, you can replace Control + Option with Control + Command or Control + Option + Shift.
 The keys stay the same, Space for recording and P for changing modes.
 Changes take effect immediately, and a conflict keeps the previous working pair active.
+After resolving the conflict, use **Retry** to try the pair named on the button again.
 
 Recordings stop automatically after two minutes.
 The floating recording indicator has a discard button.

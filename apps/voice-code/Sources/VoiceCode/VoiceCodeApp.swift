@@ -247,10 +247,10 @@ struct Dashboard: View {
           "Add Space to record or P to change modes. Tap Space with the modifiers to toggle recording, or hold for at least 0.3 seconds and release to finish. Changes apply immediately."
         )
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if let warning = model.shortcutWarning {
-          Label(warning, systemImage: "exclamationmark.triangle")
+        if let conflict = model.shortcutConflict {
+          Label(conflict.message, systemImage: "exclamationmark.triangle")
             .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-          Button("Retry selected pair") { model.installShortcuts() }
+          Button("Retry \(conflict.preset.label)") { model.installShortcuts() }
         }
       }
       card {

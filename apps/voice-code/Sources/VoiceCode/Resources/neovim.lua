@@ -32,19 +32,120 @@ local function excerpt(buf, row)
   return first, vim.api.nvim_buf_get_lines(buf, first - 1, last, true)
 end
 
+local reserved = {}
+for word in ([[
+  False None True and as assert async await break class continue def del elif else except
+  finally for from global if import in is lambda nonlocal not or pass raise return try while with yield
+]]):gmatch("%a+") do reserved[word] = true end
+
+-- This is a hinting heuristic for the bounded excerpt, not a Python parser.
+-- Skip comments and quoted text, carrying triple quotes across source lines.
+local function python_code(line, quote)
+  local parts, pos = {}, 1
+  line = line:gsub("\\[\\'\"]", "  ")
+  while pos <= #line do
+    if quote then
+      local closing = line:find(quote, pos, true)
+      if not closing then break end
+      pos, quote = closing + #quote, nil
+    else
+      local mark = line:find("[#'\"]", pos)
+      parts[#parts + 1] = line:sub(pos, mark and mark - 1 or -1)
+      if not mark or line:sub(mark, mark) == "#" then break end
+      parts[#parts] = parts[#parts]:gsub("%f[%w_][rRuUbBfFtT][rRuUbBfFtT]?$", "")
+      quote = line:sub(mark, mark)
+      if line:sub(mark, mark + 2) == quote:rep(3) then quote = quote:rep(3) end
+      pos = mark + #quote
+    end
+  end
+  return table.concat(parts, " "), quote and #quote == 3 and quote or nil
+end
+
+local function enclosing(scope, indent)
+  while scope.parent and indent <= scope.indent do scope = scope.parent end
+  return scope
+end
+
+local opening = { ["("] = true, ["{"] = true, ["["] = true }
+
+local function scopes(lines, python, index)
+  local rows, scope = {}, {}
+  local quote, depth = nil, 0
+  for i, text in ipairs(lines) do
+    local declaration, blank_scope
+    if python then
+      local in_string = quote ~= nil
+      text, quote = python_code(text, quote)
+      if depth == 0 and text:find("%S") then
+        local indent = vim.fn.strdisplaywidth(text:match("^%s*"))
+        scope = enclosing(scope, indent)
+        local header = text:gsub("^%s*async%s+", "")
+        local signature = header:match("^%s*def%s+(.+)") or header:match("^%s*class%s+(.+)")
+        if signature then
+          declaration = vim.fn.matchstr(signature, [[^\k\+]])
+          scope = { parent = scope, indent = indent }
+        end
+      elseif i == index and depth == 0 and not in_string then
+        -- Dedenting a blank insertion line should not suggest a closed function's locals.
+        -- Blank lines cannot change the real scope of subsequent Python statements.
+        blank_scope = enclosing(scope, vim.fn.strdisplaywidth(lines[i]:match("^%s*")))
+      end
+      -- A multi-line signature or call can have its closing bracket at column zero.
+      for bracket in text:gmatch("[(){}%[%]]") do
+        depth = math.max(0, depth + (opening[bracket] and 1 or -1))
+      end
+    end
+    rows[i] = { scope = blank_scope or scope, declaration = declaration, text = text }
+  end
+  return rows
+end
+
+local function nearby_names(lines, index, python)
+  local rows = scopes(lines, python, index)
+  local names, seen = {}, {}
+  local function add(name)
+    if #names >= 200 or name == "" or #name > 128 or seen[name] or name:match("^%d")
+      or (python and reserved[name]) then return end
+    names[#names + 1], seen[name] = name, true
+  end
+  local scope = rows[index].scope
+  local function visit(i)
+    local row = rows[i]
+    if not row then return end
+    if row.scope == scope then
+      -- Neovim's keyword class retains UTF-8 names that Lua's %a would split.
+      local tokens = vim.fn.split(row.text, [[\%(\k\@!.\)\+]])
+      if i == index and #tokens > 0
+        and vim.fn.match(lines[i]:sub(vim.fn.col(".")), [[^\k]]) == 0 then
+        local current = vim.fn.expand("<cword>")
+        if vim.tbl_contains(tokens, current) then add(current) end
+      end
+      for _, token in ipairs(tokens) do add(token) end
+    elseif row.declaration and row.scope.parent == scope then
+      -- A sibling function is visible, but its parameters and body are not.
+      add(row.declaration)
+    end
+  end
+  while scope and #names < 200 do
+    visit(index)
+    for distance = 1, math.max(index - 1, #rows - index) do
+      visit(index - distance)
+      visit(index + distance)
+      if #names >= 200 then break end
+    end
+    scope = scope.parent
+  end
+  return names
+end
+
 function M.capture()
   local buf = vim.api.nvim_get_current_buf()
   if vim.bo[buf].buftype ~= "" then error("Open a normal code buffer first") end
   local cursor = vim.api.nvim_win_get_cursor(0)
   local first, lines = excerpt(buf, cursor[1])
   local code = table.concat(lines, "\n")
-  local seen, identifiers, files = {}, {}, {}
-  for name in code:gmatch("[%a_][%w_]*") do
-    if not seen[name] and #identifiers < 200 then
-      identifiers[#identifiers + 1] = name
-      seen[name] = true
-    end
-  end
+  local identifiers = nearby_names(lines, cursor[1] - first + 1, vim.bo[buf].filetype == "python")
+  local files = {}
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(b) and vim.bo[b].buflisted then
       local name = vim.api.nvim_buf_get_name(b)

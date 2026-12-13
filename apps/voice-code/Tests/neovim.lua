@@ -200,6 +200,81 @@ check(bridge.capture().startLine == 1, "Count the newline between two lines exac
 reset({ "first", string.rep("x", 23995) })
 check(bridge.capture().startLine == 2, "A newline that would overflow the budget excludes its line")
 
+local distant = {}
+for i = 1, 96 do
+  distant[i] = ("far_%d, other_%d, old_%d = (1, 2, 3)"):format(i, i, i)
+end
+vim.list_extend(distant, {
+  "def track(user_count):", "    retry_count = 1",
+  "    total = user_count + retry_count", "    return total",
+})
+reset(distant)
+vim.api.nvim_win_set_cursor(0, { 99, 14 })
+snapshot = bridge.capture()
+check(snapshot.identifiers[1] == "user_count", "Hint the symbol under the cursor first")
+check(#snapshot.identifiers == 200 and not vim.tbl_contains(snapshot.identifiers, "far_1"),
+  "Apply the token limit after prioritizing names near the cursor")
+local hints = vim.list_slice(snapshot.identifiers, 1, 60)
+check(vim.tbl_contains(hints, "retry_count") and vim.tbl_contains(hints, "total"),
+  "Keep the active function's locals within Whisper's initial hints")
+
+reset({
+  "global_count = 0",
+  "async def add(", "    user_count: int,", "    用户数: int,", "):",
+  "    café = user_count",
+  "    def unrelated(private_count):",
+  "        sibling_only = private_count",
+  "    # retry_count should not be a hint",
+  "    text = 'word_count # ignored'  # another_comment",
+  '    message = """doc_count', "    def fake(ghost_name):", '    """',
+  "    return café + 用户数",
+})
+vim.api.nvim_win_set_cursor(0, { 14, 12 })
+snapshot = bridge.capture()
+local prioritized = snapshot.identifiers
+check(prioritized[1] == "café" and vim.tbl_contains(prioritized, "用户数"),
+  "Capture complete Unicode identifiers without ASCII fragments")
+check(vim.tbl_contains(prioritized, "user_count") and vim.tbl_contains(prioritized, "unrelated"),
+  "Preserve parameters and the callable name of a nested function")
+check(prioritized[#prioritized] == "global_count", "Local names precede more distant module names")
+for _, excluded in ipairs({
+  "private_count", "sibling_only", "retry_count", "word_count", "another_comment",
+  "doc_count", "ghost_name", "caf", "async", "def", "return",
+}) do
+  check(not vim.tbl_contains(prioritized, excluded), "Exclude unrelated Python hint " .. excluded)
+end
+check(snapshot.code:find("sibling_only", 1, true), "Hint filtering does not rewrite the source excerpt")
+
+reset({ "def related(parent_count):", "    def nested(local_count):", "        return local_count",
+  "def unrelated(private_count):", "    return private_count" })
+vim.api.nvim_win_set_cursor(0, { 3, 17 })
+snapshot = bridge.capture()
+check(snapshot.identifiers[1] == "local_count" and vim.tbl_contains(snapshot.identifiers, "parent_count"),
+  "Capture nested function parameters and enclosing variables")
+check(not vim.tbl_contains(snapshot.identifiers, "private_count"), "Do not leak parameters from a later function")
+
+reset({ "class Ledger:", "    def update(self, user_count):", "        def unrelated(private_count):",
+  "            return private_count", "        ", "        match_count = user_count" })
+vim.api.nvim_win_set_cursor(0, { 5, 7 })
+snapshot = bridge.capture()
+check(vim.tbl_contains(snapshot.identifiers, "user_count") and not vim.tbl_contains(snapshot.identifiers, "private_count"),
+  "On an indented blank line, use the parent scope after a nested function")
+check(vim.tbl_contains(snapshot.identifiers, "match_count"), "A blank cursor row preserves later local bindings")
+
+reset({ "result = f'status {value}' + r'raw_text'", "tail = " .. string.rep("x", 129), "ok = result" })
+snapshot = bridge.capture()
+check(not vim.tbl_contains(snapshot.identifiers, "f") and not vim.tbl_contains(snapshot.identifiers, "r"),
+  "String prefixes do not become variable hints")
+check(not vim.tbl_contains(snapshot.identifiers, string.rep("x", 129)), "Skip long opaque tokens")
+check(#vim.tbl_filter(function(name) return name == "result" end, snapshot.identifiers) == 1, "Deduplicate names")
+
+reset({ "let stale = 0", "let current = 1" })
+vim.bo.filetype = "javascript"
+vim.api.nvim_win_set_cursor(0, { 2, 4 })
+snapshot = bridge.capture()
+check(snapshot.identifiers[1] == "current" and vim.tbl_contains(snapshot.identifiers, "stale"),
+  "Other languages retain cursor-first nearby tokens without Python scoping")
+
 local many_lines = {}
 for i = 1, 301 do many_lines[i] = "line" .. i end
 reset(many_lines)

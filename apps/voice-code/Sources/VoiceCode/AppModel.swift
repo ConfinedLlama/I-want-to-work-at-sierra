@@ -45,6 +45,10 @@ enum Destination: String, CaseIterable {
   private var shouldDeliver = true
   private var overlay: NSPanel?
   private var operation: Task<Void, Never>?
+  private let captureTarget: @MainActor () -> PasteTarget?
+  init(captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture) {
+    self.captureTarget = captureTarget
+  }
   var busy: Bool { phase != .ready }
   var canCancel: Bool { busy && phase != .delivering && phase != .cancelling }
 
@@ -98,9 +102,12 @@ enum Destination: String, CaseIterable {
       return
     }
     guard !busy else { return }
-    target = PasteTarget.capture()
-    targetName =
-      destination == .neovim ? "Connected Neovim" : (target?.app.localizedName ?? "Preview only")
+    target = deliver && destination == .focusedApp ? captureTarget() : nil
+    if deliver && destination == .neovim {
+      targetName = "Connected Neovim"
+    } else {
+      targetName = target?.app.localizedName ?? "Preview only"
+    }
     capturedSettings = settings
     capturedMode = mode
     capturedDestination = destination
@@ -132,6 +139,7 @@ enum Destination: String, CaseIterable {
         operation = nil
         if stopAfterPrepare { finishRecording() }
       } catch {
+        target = nil
         recorder.cleanup()
         operation = nil
         fail(error)
@@ -152,6 +160,7 @@ enum Destination: String, CaseIterable {
     guard canCancel else { return }
     if phase == .recording {
       timer?.invalidate()
+      target = nil
       recorder.cleanup()
       phase = .ready
       overlay?.orderOut(nil)
@@ -172,6 +181,7 @@ enum Destination: String, CaseIterable {
       message = "Transcribing locally with Whisper..."
       operation = Task {
         defer {
+          target = nil
           recorder.cleanup()
           operation = nil
           phase = .ready
@@ -184,6 +194,7 @@ enum Destination: String, CaseIterable {
         } catch { fail(error) }
       }
     } catch {
+      target = nil
       fail(error)
       recorder.cleanup()
     }

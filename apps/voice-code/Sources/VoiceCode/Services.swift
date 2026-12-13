@@ -160,7 +160,14 @@ enum Neovim {
   }
 }
 
-@MainActor final class Recorder {
+@MainActor protocol RecordingDevice {
+  var level: Float { get }
+  func start() async throws
+  func stop() throws -> URL
+  func cleanup()
+}
+
+@MainActor final class Recorder: RecordingDevice {
   private var recorder: AVAudioRecorder?
   private var folder: URL?
   var level: Float {

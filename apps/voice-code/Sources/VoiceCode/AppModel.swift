@@ -1,12 +1,12 @@
 import AVFoundation
 import AppKit
-import Carbon
 import SwiftUI
 import VoiceCore
 
 enum Phase: String {
   case ready = "Ready"
   case preparing = "Preparing"
+  case preparingRecording = "Starting microphone"
   case recording = "Listening"
   case transcribing = "Transcribing"
   case generating = "Writing Python"
@@ -33,72 +33,68 @@ enum Destination: String, CaseIterable {
   @Published var seconds = 0
   @Published var level: Float = 0
   @Published var targetName = ""
-  private let recorder = Recorder()
+  private let recorder: any RecordingDevice
+  private let presentOverlay: @MainActor (AppModel) -> Void
   private var timer: Timer?
-  private var hotKeys: [EventHotKeyRef] = []
-  private var handler: EventHandlerRef?
+  private var pressedKeys: Set<ShortcutKey> = []
+  private var holdStartedAt: TimeInterval?
   private var target: PasteTarget?
   private var capturedSettings: Settings?
   private var capturedMode: VoiceMode = .dictation
   private var capturedDestination: Destination = .focusedApp
-  private var stopAfterPrepare = false
   private var shouldDeliver = true
   private var overlay: NSPanel?
   private var operation: Task<Void, Never>?
   private let captureTarget: @MainActor () -> PasteTarget?
-  init(captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture) {
+  init(
+    captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture,
+    recorder: any RecordingDevice = Recorder(),
+    presentOverlay: @escaping @MainActor (AppModel) -> Void = { $0.showOverlay() }
+  ) {
+    self.recorder = recorder
+    self.presentOverlay = presentOverlay
     self.captureTarget = captureTarget
   }
   var busy: Bool { phase != .ready }
   var canCancel: Bool { busy && phase != .delivering && phase != .cancelling }
 
   func installShortcuts() {
-    let pointer = Unmanaged.passUnretained(self).toOpaque()
-    var event = EventTypeSpec(
-      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    let status = InstallEventHandler(
-      GetApplicationEventTarget(),
-      { _, event, pointer in
-        guard let pointer, let event else { return noErr }
-        var identifier = EventHotKeyID()
-        GetEventParameter(
-          event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
-          MemoryLayout<EventHotKeyID>.size, nil, &identifier)
-        let id = identifier.id
-        let model = Unmanaged<AppModel>.fromOpaque(pointer).takeUnretainedValue()
-        Task { @MainActor in
-          if id == 1 { model.toggle() }
-          if id == 2, !model.busy { model.mode = model.mode == .dictation ? .python : .dictation }
-        }
-        return noErr
-      }, 1, &event, pointer, &handler)
-    guard status == noErr else {
-      fail(VoiceError.message("Could not register keyboard shortcuts."))
+    do {
+      try GlobalShortcuts.shared.install { [weak self] key, down, time in
+        self?.shortcut(key, down: down, time: time)
+      }
+    } catch { fail(error) }
+  }
+
+  func shortcut(_ key: ShortcutKey, down: Bool, time: TimeInterval) {
+    if !down {
+      guard pressedKeys.remove(key) != nil, key == .record else { return }
+      let start = holdStartedAt
+      holdStartedAt = nil
+      guard let start, time >= start + 0.3 else { return }
+      if phase == .recording || phase == .preparingRecording { toggle() }
       return
     }
-    for (id, key) in [(UInt32(1), UInt32(kVK_Space)), (UInt32(2), UInt32(kVK_ANSI_P))] {
-      var ref: EventHotKeyRef?
-      let result = RegisterEventHotKey(
-        key, UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x564F_4943, id: id),
-        GetApplicationEventTarget(), 0, &ref)
-      if result == noErr, let ref {
-        hotKeys.append(ref)
-      } else {
-        fail(
-          VoiceError.message(
-            "Control + Option shortcut is already in use. Quit the conflicting app and reopen VoiceCode."
-          ))
-      }
+    guard pressedKeys.insert(key).inserted else { return }
+    switch key {
+    case .mode:
+      if !busy { mode = mode == .dictation ? .python : .dictation }
+    case .record:
+      let starting = !busy
+      toggle()
+      if starting { holdStartedAt = time }
     }
   }
 
   func toggle(deliver: Bool = true) {
+    // Only the shortcut that began this recording can finish it on release.
+    holdStartedAt = nil
     if phase == .recording {
       finishRecording()
       return
     }
-    if phase == .preparing {
-      stopAfterPrepare = true
+    if phase == .preparingRecording {
+      cancelOperation()
       return
     }
     guard !busy else { return }
@@ -112,12 +108,11 @@ enum Destination: String, CaseIterable {
     capturedMode = mode
     capturedDestination = destination
     shouldDeliver = deliver
-    stopAfterPrepare = false
     context = nil
     contextNotice = nil
     transcript = ""
     result = ""
-    phase = .preparing
+    phase = .preparingRecording
     isError = false
     message = "Preparing microphone and context..."
     let currentSettings = settings
@@ -125,19 +120,19 @@ enum Destination: String, CaseIterable {
       do {
         try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await recorder.start()
+        try Task.checkCancellation()
         phase = .recording
         seconds = 0
         ticks = 0
         message =
           contextNotice == nil
-          ? "Listening. Press the shortcut again to finish."
-          : "Listening without Neovim context. Press the shortcut again to finish."
-        showOverlay()
+          ? "Listening. Release a hold or tap the shortcut again to finish."
+          : "Listening without Neovim context. Release a hold or tap again to finish."
+        presentOverlay(self)
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
           Task { @MainActor in self?.tick() }
         }
         operation = nil
-        if stopAfterPrepare { finishRecording() }
       } catch {
         target = nil
         recorder.cleanup()

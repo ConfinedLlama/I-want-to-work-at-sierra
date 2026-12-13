@@ -89,7 +89,8 @@ struct Dashboard: View {
           )
           .font(.headline).foregroundStyle(model.phase == .recording ? .red : .indigo)
           Spacer()
-          Text("⌃ ⌥ Space").font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+          Text("Tap or hold  ⌃ ⌥ Space").font(.callout).foregroundStyle(.secondary)
+            .accessibilityLabel("Tap or hold Control Option Space to record")
         }
         Text(model.message).foregroundStyle(model.isError ? Color.red : Color.secondary)
           .textSelection(.enabled)

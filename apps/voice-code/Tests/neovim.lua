@@ -261,6 +261,28 @@ check(vim.tbl_contains(snapshot.identifiers, "user_count") and not vim.tbl_conta
   "On an indented blank line, use the parent scope after a nested function")
 check(vim.tbl_contains(snapshot.identifiers, "match_count"), "A blank cursor row preserves later local bindings")
 
+reset({
+  "def make_ledger(outer):",
+  "    class Ledger:",
+  "        retry_count = 10",
+  "        def update(self, user_count):",
+  "            return user_count",
+  "        def reset(self):",
+  "            return self.retry_count",
+  "    return Ledger",
+})
+vim.api.nvim_win_set_cursor(0, { 5, 19 })
+local method = bridge.capture().identifiers
+check(method[1] == "user_count" and not vim.tbl_contains(method, "retry_count"),
+  "A class attribute is not a second bare counter in a method")
+check(not vim.tbl_contains(method, "reset") and vim.tbl_contains(method, "Ledger"),
+  "A sibling method needs a receiver, while the class name is available from its enclosing scope")
+check(vim.tbl_contains(method, "outer"), "A method can still see an enclosing function's variables")
+vim.api.nvim_win_set_cursor(0, { 3, 8 })
+check(bridge.capture().identifiers[1] == "retry_count", "Inside a class body its names remain available")
+vim.api.nvim_win_set_cursor(0, { 7, 27 })
+check(bridge.capture().identifiers[1] == "retry_count", "Preserve explicit attribute references in methods")
+
 reset({ "result = f'status {value}' + r'raw_text'", "tail = " .. string.rep("x", 129), "ok = result" })
 snapshot = bridge.capture()
 check(not vim.tbl_contains(snapshot.identifiers, "f") and not vim.tbl_contains(snapshot.identifiers, "r"),

@@ -87,10 +87,11 @@ local function scopes(lines, python, index)
         local indent = vim.fn.strdisplaywidth(text:match("^%s*"))
         scope = enclosing(scope, indent)
         local header = text:gsub("^%s*async%s+", "")
-        local signature = header:match("^%s*def%s+(.+)") or header:match("^%s*class%s+(.+)")
+        local class = header:match("^%s*class%s+(.+)")
+        local signature = class or header:match("^%s*def%s+(.+)")
         if signature then
           declaration = vim.fn.matchstr(signature, [[^\k\+]])
-          scope = { parent = scope, indent = indent }
+          scope = { parent = scope, indent = indent, is_class = class ~= nil }
         end
       elseif i == index and depth == 0 and not in_string then
         -- Dedenting a blank insertion line should not suggest a closed function's locals.
@@ -141,6 +142,9 @@ local function nearby_names(lines, index, python)
       if #names >= 200 then break end
     end
     scope = scope.parent
+    -- Python class bodies do not enclose methods lexically. An explicit
+    -- self.name still contributes its tokens when scanning the method itself.
+    while scope and scope.is_class do scope = scope.parent end
   end
   return names
 end

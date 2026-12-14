@@ -14,10 +14,10 @@ import Testing
 @MainActor @Test func correctedRequestUsesCurrentSettingsWithoutChangingAnotherDraft() async throws
 {
   let broken = try await ReadinessHTTPFixture.start(
-    body: #"{"message":{"content":"{\"code\":\"total = )\",\"clarification\":\"\"}"}}"#)
+    body: #"{"message":{"content":"{\"code\":\"total = )\",\"question\":\"\"}"}}"#)
   defer { broken.stop() }
   let ready = try await ReadinessHTTPFixture.start(
-    body: #"{"message":{"content":"{\"code\":\"amount = 0\",\"clarification\":\"\"}"}}"#)
+    body: #"{"message":{"content":"{\"code\":\"amount = 0\",\"question\":\"\"}"}}"#)
   defer { ready.stop() }
   let model = AppModel(captureTarget: {
     Issue.record("A revision must not recapture the active field")

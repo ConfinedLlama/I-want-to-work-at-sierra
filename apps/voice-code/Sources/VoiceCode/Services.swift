@@ -98,19 +98,22 @@ enum Models {
     let user = try CodingPrompt.user(
       instruction: instruction, context: context, selectedText: selectedText,
       clarifications: clarifications)
-    request.httpBody = try JSONSerialization.data(withJSONObject: [
-      "model": settings.codingModel,
-      "stream": false,
-      "messages": [
-        ["role": "system", "content": CodingPrompt.system], ["role": "user", "content": user],
-      ],
-      "format": [
-        "type": "object",
-        "properties": ["code": ["type": "string"], "clarification": ["type": "string"]],
-        "required": ["code", "clarification"], "additionalProperties": false,
-      ],
-      "options": ["temperature": 0, "num_ctx": 16384],
-    ])
+    // Keep the structured response code-first. With a question-first schema the
+    // local model often asks for examples instead of writing a requested function.
+    request.httpBody = try JSONSerialization.data(
+      withJSONObject: [
+        "model": settings.codingModel,
+        "stream": false,
+        "messages": [
+          ["role": "system", "content": CodingPrompt.system], ["role": "user", "content": user],
+        ],
+        "format": [
+          "type": "object",
+          "properties": ["code": ["type": "string"], "question": ["type": "string"]],
+          "required": ["code", "question"], "additionalProperties": false,
+        ],
+        "options": ["temperature": 0, "num_ctx": 16384],
+      ], options: [.sortedKeys])
     let session = LocalEndpoint.session(timeout: 190)
     defer { session.invalidateAndCancel() }
     let (data, response): (Data, URLResponse)

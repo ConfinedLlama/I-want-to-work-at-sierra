@@ -5,7 +5,7 @@ import Testing
 @testable import VoiceCore
 
 private func pythonResponse(_ code: String, question: String = "") throws -> String {
-  let encoded = try JSONEncoder().encode(["code": code, "clarification": question])
+  let encoded = try JSONEncoder().encode(["code": code, "question": question])
   let body = try JSONEncoder().encode([
     "message": ["content": String(decoding: encoded, as: UTF8.self)]
   ])

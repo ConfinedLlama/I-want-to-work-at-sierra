@@ -57,15 +57,29 @@ extension CodeReply {
   public static func variableQuestion(
     instruction: String, context: EditorContext?, selectedText: String
   ) -> CodeReply? {
-    guard let context, context.filetype == "python",
-      context.selection.isEmpty, selectedText.isEmpty
-    else { return nil }
-
+    guard selectedText.isEmpty, context?.selection.isEmpty != false else { return nil }
     let command = instruction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let reference =
+      #/^(?:please\s+)?(?:fix|rename|increment|decrement|increase|decrease)\s+(?:it|(?:this|that)(?:\s+variable)?|the\s+variable)(?:\s+by\s+[\p{L}\p{N}_]+)?[.!?]?$/#
+    if command.wholeMatch(of: reference) != nil {
+      let line = context.flatMap { snapshot -> Substring? in
+        let lines = snapshot.code.split(separator: "\n", omittingEmptySubsequences: false)
+        let index = snapshot.row - snapshot.startLine
+        return lines.indices.contains(index) ? lines[index] : nil
+      }
+      if line?.contains(where: { !$0.isWhitespace }) != true {
+        return CodeReply(
+          code: "", clarification: "Which name or piece of code should I change, and how?")
+      }
+    }
     let update =
-      #/^(?:please\s+)?(?:increment|decrement|increase|decrease)\s+(?:the\s+)?([\p{L}][\p{L}\p{N}_]*)(?:\s+by\s+[\p{L}\p{N}_]+)?[.!?]?$/#
+      #/^(?:please\s+)?(?:increment|decrement|increase|decrease)\s+(the\s+)?([\p{L}][\p{L}\p{N}_]*)(?:\s+by\s+[\p{L}\p{N}_]+)?[.!?]?$/#
     guard let match = command.wholeMatch(of: update) else { return nil }
-    let noun = String(match.1)
+    let noun = String(match.2)
+    if context == nil, match.1 != nil, !noun.contains("_") {
+      return CodeReply(code: "", clarification: "Which variable name should I use for the \(noun)?")
+    }
+    guard let context, context.filetype == "python" else { return nil }
     var candidates: [String] = []
     for identifier in context.identifiers {
       let name = identifier.lowercased()

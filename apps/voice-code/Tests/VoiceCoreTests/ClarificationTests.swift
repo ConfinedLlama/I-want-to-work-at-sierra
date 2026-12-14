@@ -5,11 +5,11 @@ import Testing
 @testable import VoiceCore
 
 private let firstQuestion =
-  #"{"message":{"content":"{\"code\":\"\",\"clarification\":\"Which count?\"}"}}"#
+  #"{"message":{"content":"{\"code\":\"\",\"question\":\"Which count?\"}"}}"#
 private let secondQuestion =
-  #"{"message":{"content":"{\"code\":\"\",\"clarification\":\"By how much?\"}"}}"#
+  #"{"message":{"content":"{\"code\":\"\",\"question\":\"By how much?\"}"}}"#
 private let completed =
-  #"{"message":{"content":"{\"code\":\"user_count += 2\",\"clarification\":\"\"}"}}"#
+  #"{"message":{"content":"{\"code\":\"user_count += 2\",\"question\":\"\"}"}}"#
 
 private struct SentInstruction: Decodable {
   let instruction: String

@@ -17,20 +17,21 @@ struct Settings: Sendable {
   var neovimPath: String { ConfiguredPath.resolve(nvim) }
   var socketPath: String { ConfiguredPath.resolve(socket) }
 
-  @MainActor static func load() -> Settings {
-    let defaults = UserDefaults.standard
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
+  @MainActor static func load(
+    defaults: UserDefaults = .standard, installation: LocalInstallation = LocalInstallation()
+  ) -> Settings {
+    let home = installation.home.path
     let existingModel =
       home
       + "/Library/Application Support/ru.starmel.OpenSuperWhisper/whisper-models/ggml-large-v3-turbo.bin"
     let fallback = home + "/Library/Application Support/VoiceCode/ggml-base.en.bin"
     return Settings(
-      whisper: defaults.string(forKey: "whisper") ?? "/opt/homebrew/bin/whisper-cli",
+      whisper: defaults.string(forKey: "whisper") ?? installation.executable("whisper-cli"),
       model: defaults.string(forKey: "model")
         ?? (FileManager.default.fileExists(atPath: existingModel) ? existingModel : fallback),
       ollama: defaults.string(forKey: "ollama") ?? "http://127.0.0.1:11434",
       codingModel: defaults.string(forKey: "codingModel") ?? "qwen2.5-coder:7b",
-      nvim: defaults.string(forKey: "nvim") ?? "/opt/homebrew/bin/nvim",
+      nvim: defaults.string(forKey: "nvim") ?? installation.executable("nvim"),
       socket: defaults.string(forKey: "socket") ?? home + "/.cache/nvim/voicecode.sock",
       useContext: defaults.bool(forKey: "useContext")
     )

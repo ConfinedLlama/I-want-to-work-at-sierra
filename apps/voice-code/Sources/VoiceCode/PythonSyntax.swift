@@ -27,10 +27,11 @@ struct PythonPlacement: Sendable, Equatable {
     indent = String(decoding: before, as: UTF8.self)
   }
 
-  /// The bytes to parse and the Neovim line their first line comes from.
-  func source(for reply: String) throws -> (code: Data, firstLine: Int) {
+  /// Keep the original and proposed text separate so the checker can identify
+  /// incomplete excerpt edges without mistaking a new syntax error for one.
+  func input(for reply: String) throws -> (data: Data, firstLine: Int) {
     guard let fragment else { return (Data((indent + reply).utf8), 1) }
-    var copy = Data(fragment.code.utf8)
+    let copy = Data(fragment.code.utf8)
     guard let start = fragment.selectionOffset, copy.indices.contains(start),
       !fragment.selection.isEmpty, copy[start...].starts(with: fragment.selection.utf8)
     else {
@@ -38,56 +39,29 @@ struct PythonPlacement: Sendable, Equatable {
         "Cannot locate the selection in the Neovim excerpt. Select complete lines and retry. Nothing was inserted."
       )
     }
-    copy.replaceSubrange(start..<(start + fragment.selection.utf8.count), with: reply.utf8)
-    // Parse only the top-level statement around the edit, so excerpt edges cut mid-block stay out.
-    let newline = UInt8(ascii: "\n")
-    let lineStarts = [0] + copy.indices.filter { copy[$0] == newline }.map { $0 + 1 }
-    func opensStatement(_ offset: Int) -> Bool {
-      guard offset < copy.count, let first = copy[offset...].first,
-        !" \t\r\n#)]}".utf8.contains(first)
-      else { return false }
-      let line = String(decoding: copy[offset...].prefix(9), as: UTF8.self)
-      return line.range(of: #"^(?:elif|else|except|finally)\b"#, options: .regularExpression) == nil
-    }
-    let edited = start + reply.utf8.count
-    let first = lineStarts.lastIndex { $0 <= start && opensStatement($0) } ?? 0
-    let upper = lineStarts.first { $0 > max(start, edited - 1) && opensStatement($0) } ?? copy.count
-    return (Data(copy[lineStarts[first]..<upper]), fragment.startLine + first)
+    let end = start + fragment.selection.utf8.count
+    let data = try JSONEncoder().encode([
+      "before": String(decoding: copy[..<start], as: UTF8.self),
+      "selected": fragment.selection,
+      "after": String(decoding: copy[end...], as: UTF8.self),
+      "reply": reply,
+    ])
+    return (data, fragment.startLine)
   }
 
   var checksExcerpt: Bool { fragment != nil }
 }
 
 enum PythonSyntax {
-  /// The checker reads the model response as UTF-8 data. No model text reaches the command line.
-  /// Never rewrite the original reply or the editor buffer.
-  private static let checker = #"""
-    import ast, re, sys, textwrap
-
-    with open(sys.argv[1], encoding="utf-8") as data:
-        source = textwrap.dedent(data.read())
-    # A continuation clause can be valid at its insertion point but needs a parent to parse.
-    prefix = ""
-    if re.match(r"(?:elif|else)\b", source.lstrip()):
-        prefix = "if True: pass\n"
-    elif re.match(r"(?:except|finally)\b", source.lstrip()):
-        prefix = "try: pass\n"
-    try:
-        ast.parse(prefix + source)
-    except SyntaxError as error:
-        print(max(1, (error.lineno or 1) - prefix.count("\n")))
-    except (ValueError, RecursionError):
-        print("invalid")
-    else:
-        print("ok")
-    """#
-
   private static func parse(_ file: URL) async throws -> String {
+    guard let checker = Bundle.module.url(forResource: "check_python", withExtension: "py") else {
+      throw VoiceError.message("Missing bundled Python syntax checker.")
+    }
     // Isolated mode excludes the working directory, user packages and PYTHON* variables.
     // Skip site initialization too, so the check never runs installed startup hooks.
-    try await ShellFreeProcess.run(
+    return try await ShellFreeProcess.run(
       executable: "/usr/bin/python3",
-      arguments: ["-I", "-S", "-B", "-c", checker, file.path], timeout: 10)
+      arguments: ["-I", "-S", "-B", checker.path, file.path], timeout: 10)
   }
 
   static func validate(
@@ -100,13 +74,13 @@ enum PythonSyntax {
         "The Python reply is too large to check. Request a shorter block and retry. Nothing was inserted."
       )
     }
-    let (copy, firstLine) = try placement.source(for: code)
+    let (copy, firstLine) = try placement.input(for: code)
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try files.createDirectory(
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: directory) }
-    let source = directory.appendingPathComponent("snippet")
+    let source = directory.appendingPathComponent(placement.checksExcerpt ? "edit.json" : "snippet")
     guard
       files.createFile(
         atPath: source.path, contents: copy,

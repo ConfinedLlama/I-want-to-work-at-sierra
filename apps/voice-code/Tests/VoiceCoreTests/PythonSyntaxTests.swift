@@ -204,9 +204,13 @@ private func selectedEntry() -> EditorContext {
     instruction: "replace the entry", settings: settings, context: context, selectedText: "",
     placement: placement)
   #expect(reply.code == fragment)
-  let parsed = try placement.source(for: reply.code)
-  #expect(parsed.code == Data("data = {'猫': 1, 'a': 1, 'b': 2,}".utf8))
-  #expect(parsed.firstLine == 32)
+  let input = try placement.input(for: reply.code)
+  let parts = try JSONDecoder().decode([String: String].self, from: input.data)
+  #expect(parts["before"] == "label = '🐍'\ndata = {'猫': 1, ")
+  #expect(parts["after"] == "}")
+  #expect(parts["selected"] == "'猫': 1,")
+  #expect(parts["reply"] == fragment)
+  #expect(input.firstLine == 31)
   do {
     _ = try await Models.code(
       instruction: "replace the entry", settings: settings, context: context, selectedText: "",
@@ -261,4 +265,31 @@ private func selectedEntry() -> EditorContext {
   } catch {
     #expect(error.localizedDescription.contains("excerpt near line 56."))
   }
+}
+
+@Test(arguments: ["", "        partial = True\n    return partial\n"])
+func visualEditsRespectPythonLogicalLines(incomplete: String) async throws {
+  func placement(_ before: String, _ selection: String, _ after: String) -> PythonPlacement {
+    let origin = incomplete + before
+    let row = 20 + origin.filter { $0 == "\n" }.count
+    let column = origin.utf8.reversed().prefix { $0 != 10 }.count
+    return PythonPlacement(
+      neovim: EditorContext(
+        file: "report.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3,
+        row: row, column: column, mode: "v", startLine: 20, code: origin + selection + after,
+        selection: selection, selectionOffset: origin.utf8.count, identifiers: [], openFiles: []))
+  }
+  let list = placement("values = [\n", "1", ",\n2,\n]\nother = 3")
+  try await PythonSyntax.validate("7", placement: list)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("x = 1", placement: list)
+  }
+  let method = placement(
+    "def f():\n    sql = \"\"\"\nSELECT *\nFROM t\n\"\"\"\n    return sql.", "upper", "()")
+  try await PythonSyntax.validate("lower", placement: method)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("bad)", placement: method)
+  }
+  let literal = placement("message = '''\n", "hello", "\n'''\nresult = message")
+  try await PythonSyntax.validate("a note with ) and ]", placement: literal)
 }

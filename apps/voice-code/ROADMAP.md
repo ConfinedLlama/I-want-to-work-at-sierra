@@ -77,6 +77,8 @@ These checks leave live microphone, physical shortcut and cross-app paste behavi
 
 On December 14, 2026, a replacement Neovim process accepted an old edit on a reused socket before the session guard was added.
 Two real headless processes now verify rejection followed by a successful fresh edit.
+Disposable Neovim buffers also verified exact dictionary replacements, line 150 diagnostics and a method edit following a multiline string.
+A proposed assignment inside a list was rejected and left the buffer unchanged.
 A combined Swift run also exposed a command that waited indefinitely after the parser had exited.
 The process wrapper now uses the observed exit status without waiting again.
 

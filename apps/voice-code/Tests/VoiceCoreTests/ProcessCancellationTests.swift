@@ -4,6 +4,33 @@ import Testing
 
 @testable import VoiceCore
 
+@Test func quickCommandsReturnTheirOwnOutputAcrossWorkerResumptions() async throws {
+  // Repeated short children can exit between an asynchronous poll and its resumption.
+  // Each output is unique so a lost handoff or a crossed descriptor fails this check.
+  let values = try await withThrowingTaskGroup(of: [String].self) { group in
+    for worker in 0..<4 {
+      group.addTask {
+        var results: [String] = []
+        for sequence in 0..<6 {
+          let value = "\(worker)-\(sequence)"
+          results.append(
+            try await ShellFreeProcess.run(
+              executable: "/usr/bin/printf", arguments: ["%s", value], timeout: 5))
+        }
+        return results
+      }
+    }
+    var all: [String] = []
+    for try await batch in group { all += batch }
+    return all
+  }
+  #expect(
+    values.sorted()
+      == (0..<4).flatMap { worker in
+        (0..<6).map { "\(worker)-\($0)" }
+      })
+}
+
 private struct ProcessReceipt: Decodable {
   let pid: Int32
   let output: String

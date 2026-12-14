@@ -34,6 +34,7 @@ enum Destination: String, CaseIterable {
   @Published var context: EditorContext?
   @Published var contextNotice: String?
   @Published var input = ""
+  @Published var revision: String?
   @Published private(set) var pendingQuestion: PythonQuestion?
   @Published var answer = ""
   @Published var seconds = 0
@@ -234,6 +235,15 @@ enum Destination: String, CaseIterable {
   }
 
   func tryInstruction() {
+    previewInstruction(input, mode: mode)
+  }
+
+  func retryPythonPreview() {
+    guard let revision else { return }
+    previewInstruction(revision, mode: .python, retry: true)
+  }
+
+  private func previewInstruction(_ input: String, mode: VoiceMode, retry: Bool = false) {
     guard !busy, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     clearQuestion()
     capturedMode = mode
@@ -255,7 +265,10 @@ enum Destination: String, CaseIterable {
       do {
         try await loadContext(settings: currentSettings, destination: capturedDestination)
         try await generateAndDeliver(settings: currentSettings, deliver: false)
-      } catch { fail(error) }
+      } catch {
+        if retry { revision = input }
+        fail(error)
+      }
     }
   }
 
@@ -344,9 +357,16 @@ enum Destination: String, CaseIterable {
       generate: { instruction in
         self.phase = .generating
         self.message = "Turning your instruction into Python..."
-        return try await Models.code(
-          instruction: instruction, settings: settings, context: snapshotContext,
-          selectedText: snapshotTarget?.selectedText ?? "")
+        do {
+          return try await Models.code(
+            instruction: instruction, settings: settings, context: snapshotContext,
+            selectedText: snapshotTarget?.selectedText ?? "")
+        } catch {
+          // Keep only the instruction for manual recovery. A retry takes fresh context
+          // and has no authority to write to the original app or Neovim session.
+          if !Task.isCancelled && !(error is CancellationError) { self.revision = instruction }
+          throw error
+        }
       },
       deliver: { text in
         self.result = text
@@ -375,6 +395,7 @@ enum Destination: String, CaseIterable {
   }
 
   private func clearQuestion() {
+    revision = nil
     pendingQuestion = nil
     answer = ""
   }

@@ -118,6 +118,24 @@ struct Dashboard: View {
         )
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
+      if let draft = Binding($model.revision) {
+        card {
+          Label("Retry your Python request", systemImage: "arrow.clockwise").font(.headline)
+          TextField("Edit the instruction", text: draft, axis: .vertical)
+            .lineLimit(2...4).textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("pythonRevision")
+          HStack {
+            Button("Retry preview", systemImage: "sparkles") { model.retryPythonPreview() }
+              .buttonStyle(.borderedProminent)
+              .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Dismiss") { model.revision = nil }
+          }
+          Text(
+            "Uses your current settings and refreshes any Neovim context. The previous app selection stays out of this preview."
+          )
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.disabled(model.busy)
+      }
       if let pending = model.pendingQuestion {
         card {
           Label("Clarify your Python request", systemImage: "questionmark.bubble").font(.headline)

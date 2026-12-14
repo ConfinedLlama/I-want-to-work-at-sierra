@@ -194,7 +194,7 @@ It also gets the exact identifiers.
 The heuristic can miss bindings outside the excerpt or in complex syntax.
 Only the connected Neovim session supplies file context.
 Other open file names are included as metadata and their contents are not read.
-Syntax and semantic correctness still depend on the coding model.
+VoiceCode checks only the syntax of each reply, so semantic correctness still depends on the coding model.
 
 Neovim insertion supports Normal, Insert, characterwise Visual, and linewise Visual modes through `nvim_paste`.
 The bridge refuses insertion if the Neovim session, file name, language, buffer, window, revision, cursor, mode, or selection has changed since recording began.

@@ -29,8 +29,18 @@ The coding model is several GB and requires sufficient memory to run alongside W
 You can choose another installed local coding model in Setup.
 Dictation does not require Ollama.
 
-If you already have OpenSuperWhisper's `ggml-large-v3-turbo.bin` in its standard Application Support directory, VoiceCode detects it.
-Otherwise download a smaller English Whisper model:
+In **Setup > Local models**, click **Find models**, then **Choose model** and **Save settings**.
+VoiceCode checks these two folders for local `ggml-*.bin` candidates.
+
+- `~/Library/Application Support/VoiceCode`
+- `~/Library/Application Support/ru.starmel.OpenSuperWhisper/whisper-models`
+
+Discovery checks the file type, size and a small part of the model header.
+Transcribe a recording to verify that Whisper can load the weights.
+With no saved model, the default preference is OpenSuperWhisper's `ggml-large-v3-turbo.bin`, then VoiceCode's `ggml-base.en.bin`, then another detected candidate.
+Use **Browse** for other locations or file names.
+
+If needed, download the smaller English model with these commands.
 
 ```bash
 mkdir -p "$HOME/Library/Application Support/VoiceCode"
@@ -38,8 +48,8 @@ curl --fail --location --output "$HOME/Library/Application Support/VoiceCode/ggm
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
 ```
 
-On Intel Macs, set the Whisper and Neovim executable paths to `/usr/local/bin/whisper-cli` and `/usr/local/bin/nvim` in Setup.
-On Apple Silicon, the defaults use `/opt/homebrew/bin`.
+On first launch, VoiceCode looks for each executable in both `/opt/homebrew/bin` and `/usr/local/bin`, preferring the native Homebrew location.
+Explicitly saved paths take precedence.
 The executable and Whisper model fields have **Browse** buttons for selecting files without typing their paths.
 All local path fields, including the Neovim socket, accept `~/` for your home directory and preserve spaces.
 Do not add shell quotes or variables such as `$HOME`; paths are passed directly without a shell.
@@ -68,8 +78,11 @@ The keys stay the same, Space for recording and P for changing modes.
 Changes take effect immediately, and a conflict keeps the previous working pair active.
 After resolving the conflict, use **Retry** to try the pair named on the button again.
 
-Recordings stop automatically after two minutes.
-The floating recording indicator has a discard button.
+The audio recorder stops after two minutes even if the window takes longer to refresh.
+The floating indicator shows the elapsed time, input level, destination and a discard button.
+For direct Neovim edits it also shows the file name and line.
+VoiceCode posts brief accessibility announcements for transcription, completion, cancellation and errors.
+It waits for recording to stop before announcing transcription and omits file names and dictated text from these announcements.
 During preparation, transcription, or Python generation, use **Cancel** in the window, menu bar, or floating indicator to stop the operation.
 **Escape** cancels while the VoiceCode window is focused.
 Cancellation waits for a running command to exit and removes its temporary output before returning to Ready.
@@ -83,12 +96,34 @@ Dictation inserts the transcript without asking an LLM to rewrite it.
 Python mode turns an instruction such as "create a function that returns the even numbers from a list" into Python code.
 Use **Record preview**, **Try an instruction**, or **Import audio** to preview output without pasting it into another app.
 Previews and direct Neovim edits skip the focused app's selection entirely.
+During audio selection, VoiceCode ignores the recording and mode shortcuts.
+Cancelling the chooser preserves the current preview.
+Cancelling an import stops processing and removes its temporary audio while leaving the original file intact.
+
+### Check and retry Python
+
+VoiceCode checks generated Python before showing a preview or attempting insertion.
+It parses a private temporary copy with the isolated `/usr/bin/python3` interpreter supplied by the Xcode Command Line Tools.
+The check never executes the snippet.
+The parser accepts indented blocks and some continuation clauses by adjusting only the copy.
+Its grammar depends on the installed interpreter, and it cannot guarantee that the snippet is correct in the surrounding file.
+Replies larger than 256 KiB, unavailable checks and syntax errors block insertion.
+
+If the first attempt fails after transcription, edit the instruction in **Retry your Python request** and choose **Retry preview**.
+VoiceCode uses the current model settings and refreshes any requested Neovim context.
+It keeps your separate typed draft and discards the old focused selection.
+The retry produces a preview that you can review and copy.
 
 ### Answer a Python question
 
 If `user_count` and `order_count` are both in the Python hints, try saying “increment the count by two” with no text selected.
 When there is no exact `count` name, VoiceCode asks which one you meant before contacting the model.
 This local check covers short English increment, decrement, increase and decrease commands with a single ambiguous name.
+When the cursor is on an empty line after simple top-level integer assignments, try “increment the user count by two.”
+If the spoken name uniquely matches the adjacent `user_count` binding, VoiceCode can prepare `user_count += 2` locally without waiting for Ollama.
+The local rule accepts whole-number digits and English numbers from zero to ten.
+It still checks the syntax and destination before insertion.
+Short references like “rename it” without a selection or code on the cursor line prompt for a target.
 More complex instructions rely on the model, which may still guess.
 
 When a question appears, type an answer such as `order_count` in **Workspace** and choose **Update preview**.
@@ -149,7 +184,7 @@ The context contains:
 - Up to 200 nearby identifiers of at most 128 bytes each and 30 loaded file names.
 
 If the cursor line or the selection alone exceeds 24,000 bytes, move to a shorter line or reduce the selection.
-Python hints prioritize the cursor and nearby scopes, using indentation and token checks to skip comments, strings and sibling function locals where possible.
+Python hints prioritize the cursor and nearby scopes, using indentation and token checks to skip comments, strings, sibling function locals and unrelated class members where possible.
 Whisper gets a spoken hint such as “user count” for `user_count`.
 VoiceCode considers the first 60 names, skips names longer than 64 bytes and limits the complete spoken prompt to 384 bytes.
 The coding model receives the code and selection to resolve phrases such as "increment user count" to `user_count`.
@@ -160,7 +195,8 @@ Other open file names are included as metadata and their contents are not read.
 Syntax and semantic correctness still depend on the coding model.
 
 Neovim insertion supports Normal, Insert, characterwise Visual, and linewise Visual modes through `nvim_paste`.
-The bridge refuses insertion if the file name, language, buffer, window, revision, cursor, mode, or selection has changed since recording began.
+The bridge refuses insertion if the Neovim session, file name, language, buffer, window, revision, cursor, mode, or selection has changed since recording began.
+The session identifier stays in the insertion guard and is omitted from model requests.
 Visual selection capture requires Neovim's `getregion` function; older versions can still use Normal and Insert modes.
 It inserts literal text, keeps normal undo behavior, and never saves or executes the generated code.
 No changes to `init.lua` or plugin installation are necessary.

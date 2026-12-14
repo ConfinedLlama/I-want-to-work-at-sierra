@@ -19,6 +19,19 @@ enum Destination: String, CaseIterable {
   case neovim = "Neovim"
 }
 
+// Speak only fixed status messages, never source text, app or file names, or a transcript.
+enum VoiceNotice: String {
+  case transcribing = "Transcribing."
+  case preview = "Preview ready to copy."
+  case clarify = "Python needs a detail. Answer in VoiceCode."
+  case edit = "Python generation failed. Revise your request in VoiceCode."
+  case inserted = "Inserted into Neovim."
+  case pasteSent = "Paste shortcut sent."
+  case copyInstead = "Could not insert. Copy the result from VoiceCode."
+  case cancelled = "Cancelled."
+  case failed = "Check VoiceCode for an error."
+}
+
 @MainActor final class AppModel: ObservableObject {
   @Published var mode: VoiceMode = .dictation
   @Published var destination: Destination = .focusedApp
@@ -41,6 +54,7 @@ enum Destination: String, CaseIterable {
   @Published var level: Float = 0
   @Published var targetName = ""
   private let recorder: any RecordingDevice
+  private let announce: @MainActor (VoiceNotice) -> Void
   private let presentOverlay: @MainActor (AppModel) -> Void
   static let recordingLimit = 120
   private let recordingClock: @MainActor () -> ContinuousClock.Instant
@@ -63,8 +77,10 @@ enum Destination: String, CaseIterable {
     recordingClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
     shortcutInstaller: any ShortcutInstalling = GlobalShortcuts.shared,
     shortcutDefaults: UserDefaults = .standard,
+    announce: @escaping @MainActor (VoiceNotice) -> Void = { _ in },
     presentOverlay: @escaping @MainActor (AppModel) -> Void = { $0.showOverlay() }
   ) {
+    self.announce = announce
     self.shortcutInstaller = shortcutInstaller
     self.shortcutDefaults = shortcutDefaults
     shortcutPreset = ShortcutPreset.saved(in: shortcutDefaults)
@@ -74,6 +90,9 @@ enum Destination: String, CaseIterable {
     self.captureTarget = captureTarget
   }
   var busy: Bool { phase != .ready }
+  var recordingTime: String {
+    String(format: "%d:%02d", seconds / 60, seconds % 60)
+  }
   var canCancel: Bool {
     busy && phase != .choosingAudio && phase != .delivering && phase != .cancelling
   }
@@ -153,6 +172,12 @@ enum Destination: String, CaseIterable {
     operation = Task { [self] in
       do {
         try await loadContext(settings: currentSettings, destination: capturedDestination)
+        if shouldDeliver, capturedDestination == .neovim, let context {
+          let file =
+            context.file.isEmpty
+            ? "Unnamed buffer" : URL(fileURLWithPath: context.file).lastPathComponent
+          targetName = "Neovim · \(file) · Line \(context.row)"
+        }
         try await recorder.start(limit: TimeInterval(Self.recordingLimit))
         try Task.checkCancellation()
         phase = .recording
@@ -198,6 +223,7 @@ enum Destination: String, CaseIterable {
       phase = .ready
       overlay?.orderOut(nil)
       message = "Recording discarded."
+      announce(.cancelled)
       return
     }
     phase = .cancelling
@@ -212,6 +238,8 @@ enum Destination: String, CaseIterable {
     do {
       let audio = try recorder.stop()
       phase = .transcribing
+      // A spoken cue before the recorder stops can be transcribed as part of the request.
+      announce(.transcribing)
       message = "Transcribing locally with Whisper..."
       operation = Task {
         defer {
@@ -229,8 +257,8 @@ enum Destination: String, CaseIterable {
       }
     } catch {
       target = nil
-      fail(error)
       recorder.cleanup()
+      fail(error)
     }
   }
 
@@ -309,6 +337,7 @@ enum Destination: String, CaseIterable {
     contextNotice = nil
     isError = false
     phase = .transcribing
+    announce(.transcribing)
     message = "Transcribing imported audio locally with Whisper..."
     let currentSettings = settings
     operation = Task {
@@ -374,13 +403,16 @@ enum Destination: String, CaseIterable {
         if snapshotDestination == .neovim, let snapshotContext {
           try await Neovim.insert(text, context: snapshotContext, settings: settings)
           self.message = "Inserted into Neovim. Undo with u."
+          self.announce(.inserted)
         } else if let snapshotTarget {
           if let refusal = snapshotTarget.refusal { throw VoiceError.message(refusal.rawValue) }
           try await snapshotTarget.paste(text)
           self.message =
             "Paste sent to \(snapshotTarget.app.localizedName ?? "your app"). Result is also available here."
+          self.announce(.pasteSent)
         } else {
           self.message = "Result ready. Use the shortcut from another app to paste there."
+          self.announce(.preview)
         }
       })
     result = output.text
@@ -389,8 +421,10 @@ enum Destination: String, CaseIterable {
         instruction: transcript, settings: settings, context: snapshotContext,
         selectedText: snapshotTarget?.selectedText ?? "", question: clarification)
       message = "Answer the question in VoiceCode to preview your Python."
+      announce(.clarify)
     } else if !deliver {
       message = "Ready to copy. Preview does not insert text."
+      announce(.preview)
     }
   }
 
@@ -436,12 +470,15 @@ enum Destination: String, CaseIterable {
         if output.clarification.isEmpty {
           result = output.code
           message = "Ready to copy. Preview does not insert text."
+          announce(.preview)
         } else if next.history.count < 3 {
           pendingQuestion = next
           message = "One more detail is needed."
+          announce(.clarify)
         } else {
           message = "The model still needs more detail. Try a new instruction with the exact names."
           isError = true
+          announce(.failed)
         }
       } catch { fail(error) }
     }
@@ -486,6 +523,15 @@ enum Destination: String, CaseIterable {
     let cancelled = error is CancellationError || Task.isCancelled
     message = cancelled ? "Cancelled. Nothing was inserted." : error.localizedDescription
     isError = !cancelled
+    if cancelled {
+      announce(.cancelled)
+    } else if phase == .delivering && !result.isEmpty {
+      announce(.copyInstead)
+    } else if revision != nil && phase == .generating {
+      announce(.edit)
+    } else {
+      announce(.failed)
+    }
     phase = .ready
     overlay?.orderOut(nil)
   }
@@ -493,7 +539,7 @@ enum Destination: String, CaseIterable {
   private func showOverlay() {
     if overlay == nil {
       let panel = NSPanel(
-        contentRect: NSRect(x: 0, y: 0, width: 300, height: 80),
+        contentRect: NSRect(origin: .zero, size: RecordingOverlay.size),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
       panel.level = .floating
       panel.isOpaque = false
@@ -505,7 +551,9 @@ enum Destination: String, CaseIterable {
     }
     if let screen = NSScreen.main {
       overlay?.setFrameOrigin(
-        NSPoint(x: screen.visibleFrame.midX - 150, y: screen.visibleFrame.minY + 36))
+        NSPoint(
+          x: screen.visibleFrame.midX - RecordingOverlay.size.width / 2,
+          y: screen.visibleFrame.minY + 36))
     }
     overlay?.orderFrontRegardless()
   }

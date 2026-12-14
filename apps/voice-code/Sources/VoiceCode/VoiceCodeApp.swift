@@ -1,9 +1,12 @@
+import Accessibility
 import AppKit
 import SwiftUI
 import VoiceCore
 
 @main struct VoiceCodeApp: App {
-  @StateObject private var model = AppModel()
+  @StateObject private var model = AppModel(announce: {
+    AccessibilityNotification.Announcement($0.rawValue).post()
+  })
   var body: some Scene {
     WindowGroup("VoiceCode", id: "main") {
       Dashboard(model: model)
@@ -330,17 +333,29 @@ struct Dashboard: View {
 }
 
 struct RecordingOverlay: View {
+  static let size = CGSize(width: 340, height: 94)
   @ObservedObject var model: AppModel
   var body: some View {
     HStack(spacing: 14) {
       Image(systemName: "waveform").font(.title2).foregroundStyle(.indigo)
         .symbolEffect(.variableColor, isActive: model.phase == .recording)
-      VStack(alignment: .leading, spacing: 4) {
-        Text("\(model.phase.rawValue) · \(model.mode.rawValue)").font(.headline)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text("\(model.phase.rawValue) · \(model.mode.rawValue)").font(.headline)
+          Spacer(minLength: 4)
+          if model.phase == .recording {
+            Text(model.recordingTime).monospacedDigit()
+              .foregroundStyle(
+                model.seconds >= AppModel.recordingLimit - 10 ? Color.orange : .primary
+              )
+              .accessibilityLabel("\(model.seconds) seconds recorded")
+          }
+        }
+        Text(model.targetName).font(.caption).foregroundStyle(.secondary)
+          .lineLimit(1).truncationMode(.middle)
         if model.phase == .recording {
-          ProgressView(value: model.level).tint(.indigo).frame(width: 155)
-        } else {
-          Text(model.targetName).font(.caption).foregroundStyle(.secondary)
+          ProgressView(value: model.level).tint(.indigo).accessibilityLabel("Microphone level")
         }
       }
       if model.canCancel {
@@ -351,7 +366,7 @@ struct RecordingOverlay: View {
       } else {
         ProgressView().controlSize(.small)
       }
-    }.padding(18).frame(width: 300, height: 80)
+    }.padding(18).frame(width: Self.size.width, height: Self.size.height)
       .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
   }
 }

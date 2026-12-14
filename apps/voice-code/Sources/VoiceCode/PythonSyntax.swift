@@ -1,9 +1,36 @@
 import Foundation
 import VoiceCore
 
+/// Where Neovim will paste a reply, so the copy is checked as it will appear in the buffer.
+struct PythonPlacement: Sendable, Equatable {
+  var indent = ""
+  var fragment = false
+
+  static let standalone = PythonPlacement()
+
+  init() {}
+
+  init(neovim context: EditorContext) {
+    // A characterwise selection replaces part of a line, which cannot parse on its own.
+    if context.mode == "v" {
+      fragment = true
+      return
+    }
+    guard context.mode == "i" || context.mode == "n" else { return }
+    let lines = context.code.split(separator: "\n", omittingEmptySubsequences: false)
+    let index = context.row - context.startLine
+    guard lines.indices.contains(index), context.column >= 0 else { return }
+    // Insert mode pastes at the cursor and Normal mode pastes after the cursor character.
+    let width = context.column + (context.mode == "n" ? 1 : 0)
+    let before = lines[index].utf8.prefix(width)
+    guard before.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) else { return }
+    indent = String(decoding: before, as: UTF8.self)
+  }
+}
+
 enum PythonSyntax {
   /// The checker reads the model response as UTF-8 data. No model text reaches the command line.
-  /// Parse snippets independently of their destination and never rewrite the original code.
+  /// Parse snippets without the surrounding file and never rewrite the original code.
   private static let checker = #"""
     import ast, re, sys, textwrap
 
@@ -34,7 +61,8 @@ enum PythonSyntax {
   }
 
   static func validate(
-    _ code: String, using parser: @Sendable (URL) async throws -> String = parse
+    _ code: String, placement: PythonPlacement = .standalone,
+    using parser: @Sendable (URL) async throws -> String = parse
   ) async throws {
     try Task.checkCancellation()
     guard code.utf8.count <= 256 * 1024 else {
@@ -42,6 +70,7 @@ enum PythonSyntax {
         "The Python reply is too large to check. Request a shorter block and retry. Nothing was inserted."
       )
     }
+    guard !placement.fragment else { return }
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try files.createDirectory(
@@ -50,7 +79,8 @@ enum PythonSyntax {
     let source = directory.appendingPathComponent("snippet")
     guard
       files.createFile(
-        atPath: source.path, contents: Data(code.utf8), attributes: [.posixPermissions: 0o600])
+        atPath: source.path, contents: Data((placement.indent + code).utf8),
+        attributes: [.posixPermissions: 0o600])
     else {
       throw VoiceError.message(
         "Cannot prepare the Python syntax check. Check your free disk space and retry. Nothing was inserted."

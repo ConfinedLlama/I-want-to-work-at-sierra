@@ -93,22 +93,13 @@ public struct CodeReply: Codable, Sendable {
   public let clarification: String
 
   public static func parse(_ data: Data) throws -> CodeReply {
-    // The current model schema uses "question". Preserve the original CodeReply
-    // JSON contract for callers, but reject two competing answer fields.
     struct Response: Decodable {
       let code: String
-      let question: String?
-      let clarification: String?
+      let question: String
     }
     let reply = try JSONDecoder().decode(Response.self, from: data)
-    guard (reply.question == nil) != (reply.clarification == nil),
-      let rawQuestion = reply.question ?? reply.clarification
-    else {
-      throw VoiceError.message(
-        "The coding model returned an invalid answer. Try a more specific instruction.")
-    }
     let hasCode = !reply.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let clarification = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+    let clarification = reply.question.trimmingCharacters(in: .whitespacesAndNewlines)
     let hasQuestion = !clarification.isEmpty
     guard hasCode != hasQuestion else {
       throw VoiceError.message(

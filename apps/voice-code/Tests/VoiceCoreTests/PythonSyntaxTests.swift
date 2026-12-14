@@ -153,3 +153,43 @@ func syntaxCheckRejectsMalformedBlocks(code: String) async {
   await #expect(throws: CancellationError.self) { try await task.value }
   #expect(!files.fileExists(atPath: directory.path))
 }
+
+private func neovimPlacement(mode: String, line: String, column: Int) -> PythonPlacement {
+  PythonPlacement(
+    neovim: EditorContext(
+      file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 2,
+      column: column, mode: mode, startLine: 1, code: "def f():\n\(line)\nreturn_value = 0\n",
+      selection: "", identifiers: [], openFiles: []))
+}
+
+@Test func syntaxCheckUsesTheIndentationBeforeTheNeovimCursor() async throws {
+  // Neovim pastes later lines as written, so a valid reply at column 4 indents only them.
+  let reply = "x = 1\n    y = 2"
+  try await PythonSyntax.validate(
+    reply, placement: neovimPlacement(mode: "i", line: "    ", column: 4))
+  try await PythonSyntax.validate(
+    reply, placement: neovimPlacement(mode: "n", line: "    ", column: 3))
+  await #expect(throws: VoiceError.self) { try await PythonSyntax.validate(reply) }
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      "    x = 1\n    y = 2", placement: neovimPlacement(mode: "i", line: "    ", column: 4))
+  }
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      reply, placement: neovimPlacement(mode: "i", line: "    z = ", column: 8))
+  }
+}
+
+@Test func characterwiseSelectionsAreNotCheckedAsStandaloneStatements() async throws {
+  let fragment = "'a': 1, 'b': 2,"
+  try await PythonSyntax.validate(
+    fragment, placement: neovimPlacement(mode: "v", line: "    data = {'a': 1}", column: 12)
+  ) { _ in
+    Issue.record("A characterwise fragment should not reach the parser.")
+    return "ok"
+  }
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      fragment, placement: neovimPlacement(mode: "V", line: "    data = {'a': 1}", column: 12))
+  }
+}

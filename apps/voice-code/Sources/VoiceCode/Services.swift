@@ -75,7 +75,7 @@ enum Models {
 
   static func code(
     instruction: String, settings: Settings, context: EditorContext?, selectedText: String,
-    clarifications: [ClarificationTurn] = []
+    clarifications: [ClarificationTurn] = [], placement: PythonPlacement = .standalone
   ) async throws -> CodeReply {
     try Task.checkCancellation()
     if clarifications.isEmpty {
@@ -87,7 +87,7 @@ enum Models {
       if let update = CodeReply.counterUpdate(
         instruction: instruction, context: context, selectedText: selectedText)
       {
-        try await PythonSyntax.validate(update.code)
+        try await PythonSyntax.validate(update.code, placement: placement)
         return update
       }
     }
@@ -136,7 +136,7 @@ enum Models {
     let responseBody = try JSONDecoder().decode(Response.self, from: data)
     let reply = try CodeReply.parse(Data(responseBody.message.content.utf8))
     if !reply.code.isEmpty {
-      try await PythonSyntax.validate(reply.code)
+      try await PythonSyntax.validate(reply.code, placement: placement)
     }
     return reply
   }

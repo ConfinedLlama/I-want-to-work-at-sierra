@@ -387,9 +387,12 @@ enum VoiceNotice: String {
         self.phase = .generating
         self.message = "Turning your instruction into Python..."
         do {
+          let placement =
+            snapshotDestination == .neovim
+            ? snapshotContext.map(PythonPlacement.init(neovim:)) ?? .standalone : .standalone
           return try await Models.code(
             instruction: instruction, settings: settings, context: snapshotContext,
-            selectedText: snapshotTarget?.selectedText ?? "")
+            selectedText: snapshotTarget?.selectedText ?? "", placement: placement)
         } catch {
           // Keep only the instruction for manual recovery. A retry takes fresh context
           // and has no authority to write to the original app or Neovim session.

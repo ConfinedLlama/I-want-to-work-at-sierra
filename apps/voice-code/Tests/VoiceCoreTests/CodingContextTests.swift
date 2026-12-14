@@ -4,11 +4,11 @@ import Testing
 @testable import VoiceCode
 @testable import VoiceCore
 
-@Test func structuredRepliesRejectConflictingQuestionFields() throws {
-  let ambiguous = #"{"code":"x = 3","clarification":"","question":"Which name?"}"#
-  #expect(throws: VoiceError.self) { try CodeReply.parse(Data(ambiguous.utf8)) }
-  let previous = #"{"code":"","clarification":"Which name?"}"#
-  #expect(try CodeReply.parse(Data(previous.utf8)).clarification == "Which name?")
+@Test func structuredRepliesReadOnlyTheRequestedQuestionField() throws {
+  let unrequested = #"{"code":"","clarification":"Which name?"}"#
+  #expect(throws: (any Error).self) { try CodeReply.parse(Data(unrequested.utf8)) }
+  let reply = #"{"code":"","question":"Which name?"}"#
+  #expect(try CodeReply.parse(Data(reply.utf8)).clarification == "Which name?")
 }
 
 @MainActor @Test func generationUsesConsistentRequestAndResponseFields() async throws {

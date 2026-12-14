@@ -106,6 +106,8 @@ VoiceCode checks generated Python before showing a preview or attempting inserti
 It parses a private temporary copy with the isolated `/usr/bin/python3` interpreter supplied by the Xcode Command Line Tools.
 The check never executes the snippet.
 The parser accepts indented blocks and some continuation clauses by adjusting only the copy.
+For Neovim insertion, the copy starts with the indentation already before the cursor.
+A characterwise Visual selection replaces part of a line, so its replacement is not checked on its own.
 Its grammar depends on the installed interpreter, and it cannot guarantee that the snippet is correct in the surrounding file.
 Replies larger than 256 KiB, unavailable checks and syntax errors block insertion.
 

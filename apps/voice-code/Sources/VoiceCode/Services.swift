@@ -21,14 +21,9 @@ struct Settings: Sendable {
     defaults: UserDefaults = .standard, installation: LocalInstallation = LocalInstallation()
   ) -> Settings {
     let home = installation.home.path
-    let existingModel =
-      home
-      + "/Library/Application Support/ru.starmel.OpenSuperWhisper/whisper-models/ggml-large-v3-turbo.bin"
-    let fallback = home + "/Library/Application Support/VoiceCode/ggml-base.en.bin"
     return Settings(
       whisper: defaults.string(forKey: "whisper") ?? installation.executable("whisper-cli"),
-      model: defaults.string(forKey: "model")
-        ?? (FileManager.default.fileExists(atPath: existingModel) ? existingModel : fallback),
+      model: defaults.string(forKey: "model") ?? installation.defaultModelPath,
       ollama: defaults.string(forKey: "ollama") ?? "http://127.0.0.1:11434",
       codingModel: defaults.string(forKey: "codingModel") ?? "qwen2.5-coder:7b",
       nvim: defaults.string(forKey: "nvim") ?? installation.executable("nvim"),

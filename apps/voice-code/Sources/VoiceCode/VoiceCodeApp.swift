@@ -264,7 +264,7 @@ struct Dashboard: View {
       card {
         Text("2. Local models").font(.headline)
         PathSetting(title: "Whisper executable", value: $model.settings.whisper)
-        PathSetting(title: "Whisper model (.bin)", value: $model.settings.model)
+        WhisperModelSetting(value: $model.settings.model)
         setting("Ollama address", value: $model.settings.ollama)
         setting("Coding model", value: $model.settings.codingModel)
         Text(

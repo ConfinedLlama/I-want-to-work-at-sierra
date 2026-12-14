@@ -129,7 +129,11 @@ enum Models {
       let message: Message
     }
     let responseBody = try JSONDecoder().decode(Response.self, from: data)
-    return try CodeReply.parse(Data(responseBody.message.content.utf8))
+    let reply = try CodeReply.parse(Data(responseBody.message.content.utf8))
+    if !reply.code.isEmpty {
+      try await PythonSyntax.validate(reply.code)
+    }
+    return reply
   }
 }
 

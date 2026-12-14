@@ -78,11 +78,18 @@ enum Models {
     clarifications: [ClarificationTurn] = []
   ) async throws -> CodeReply {
     try Task.checkCancellation()
-    if clarifications.isEmpty,
-      let question = CodeReply.variableQuestion(
+    if clarifications.isEmpty {
+      if let question = CodeReply.variableQuestion(
         instruction: instruction, context: context, selectedText: selectedText)
-    {
-      return question
+      {
+        return question
+      }
+      if let update = CodeReply.counterUpdate(
+        instruction: instruction, context: context, selectedText: selectedText)
+      {
+        try await PythonSyntax.validate(update.code)
+        return update
+      }
     }
     var request = URLRequest(url: try LocalEndpoint.chatURL(settings.ollama))
     request.httpMethod = "POST"

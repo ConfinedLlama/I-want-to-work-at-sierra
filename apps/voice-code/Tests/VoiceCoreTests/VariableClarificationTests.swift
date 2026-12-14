@@ -6,13 +6,60 @@ import Testing
 
 private func counters(
   _ names: [String] = ["order_count", "user_count"], selection: String = "",
-  language: String = "python"
+  language: String = "python", excerpt: String = "user_count = 9\norder_count = 3\n"
 ) -> EditorContext {
   EditorContext(
     file: "report.py", filetype: language, buffer: 1, window: 2, changedtick: 3, row: 3,
     column: 0, mode: selection.isEmpty ? "n" : "v", startLine: 1,
-    code: "user_count = 9\norder_count = 3\n", selection: selection, identifiers: names,
+    code: excerpt, selection: selection, identifiers: names,
     openFiles: ["report.py"])
+}
+
+@MainActor @Test func exactSpokenCounterUpdateCannotBeOverriddenByAnUnnecessaryQuestion()
+  async throws
+{
+  let server = try await ReadinessHTTPFixture.start(
+    body: #"{"message":{"content":"{\"code\":\"\",\"clarification\":\"Which count?\"}"}}"#)
+  defer { server.stop() }
+  var settings = Settings.load()
+  settings.ollama = server.address
+  for (instruction, expected) in [
+    ("Increment the user count by 2.", "user_count += 2"),
+    ("Please decrease order count by three!", "order_count -= 3"),
+    ("Decrement USER_COUNT", "user_count -= 1"),
+    ("increase the order count by 012", "order_count += 12"),
+  ] {
+    let output = try await Models.code(
+      instruction: instruction, settings: settings, context: counters(), selectedText: "")
+    #expect(output.code == expected)
+    #expect(output.clarification.isEmpty)
+  }
+  #expect(server.requests.isEmpty)
+}
+
+@Test func uncertainCounterRequestsStillNeedTheModelOrAQuestion() {
+  func answer(
+    _ command: String = "increment user count", _ context: EditorContext = counters(),
+    selected: String = ""
+  ) -> CodeReply? {
+    CodeReply.counterUpdate(instruction: command, context: context, selectedText: selected)
+  }
+  #expect(answer("increment count") == nil)
+  #expect(answer("increment user count by twenty three") == nil)
+  #expect(answer("increment user count by -2") == nil)
+  #expect(answer("increase user count") == nil)
+  #expect(answer("increment user count if positive") == nil)
+  #expect(answer("increment user count", counters(["USER_COUNT", "user_count"])) == nil)
+  #expect(answer("increment user count", counters(language: "lua")) == nil)
+  #expect(answer("increment user count", counters(selection: "user_count")) == nil)
+  #expect(answer(selected: "user_count") == nil)
+  for excerpt in [
+    "user_count = 9\ndef run():\n", "user_count = 9\norder_count = 3\nx",
+    "user_count = '9'\norder_count = 3\n", "user_count = 0\nuser_count = payload\n",
+    "if True:\n    user_count = 1\n",
+  ] {
+    #expect(answer("increment user count", counters(excerpt: excerpt)) == nil)
+  }
 }
 
 @MainActor @Test func ambiguousUpdateAsksBeforeCallingTheModelOrDelivering() async throws {

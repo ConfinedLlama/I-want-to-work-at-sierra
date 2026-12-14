@@ -3,6 +3,13 @@ local M = {}
 
 local max_bytes = 24000
 
+-- A replacement server can reuse the socket, buffer numbers and changedtick.
+-- Hash the private runtime directory with the PID so reuse of a PID alone cannot match.
+local function session_id()
+  local ok, directory = pcall(vim.fn.stdpath, "run")
+  return vim.fn.sha256(vim.fn.getpid() .. ":" .. (ok and directory or ""))
+end
+
 -- Only fetch whole lines, so startLine and the cursor's byte column stay exact.
 -- col(..., "$") counts UTF-8 bytes plus one for the separator between lines.
 local function excerpt(buf, row)
@@ -172,6 +179,7 @@ function M.capture()
     selection_state = vim.json.encode({ anchor, endpoint, vim.o.selection, vim.wo.virtualedit })
   end
   return {
+    sessionID = session_id(),
     file = vim.api.nvim_buf_get_name(buf), filetype = vim.bo[buf].filetype,
     buffer = buf, window = vim.api.nvim_get_current_win(),
     changedtick = vim.api.nvim_buf_get_changedtick(buf),
@@ -186,6 +194,7 @@ function M.apply(path)
   local before, now = payload.context, M.capture()
   -- Renaming a file or changing its language does not increment changedtick.
   for _, key in ipairs({
+    "sessionID",
     "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState",
   }) do
     if before[key] ~= now[key] then

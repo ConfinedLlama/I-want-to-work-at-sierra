@@ -20,6 +20,7 @@ public struct EditorContext: Codable, Sendable, Equatable {
   public var selectionState: String? = nil
   public let identifiers: [String]
   public let openFiles: [String]
+  public var sessionID: String? = nil
 }
 
 public enum VoiceError: LocalizedError, Sendable {

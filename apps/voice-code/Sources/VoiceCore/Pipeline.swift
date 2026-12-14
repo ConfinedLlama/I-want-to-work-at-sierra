@@ -18,6 +18,8 @@ public struct EditorContext: Codable, Sendable, Equatable {
   public let code: String
   public let selection: String
   public var selectionState: String? = nil
+  /// Zero-based byte offset in the bounded UTF-8 excerpt for characterwise edits.
+  public var selectionOffset: Int? = nil
   public let identifiers: [String]
   public let openFiles: [String]
   public var sessionID: String? = nil
@@ -78,6 +80,7 @@ public enum CodingPrompt {
     // Keep the same editor input stable across launches and preserve the RPC snapshot.
     var modelContext = context
     modelContext?.sessionID = nil
+    modelContext?.selectionOffset = nil
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let data = try encoder.encode(

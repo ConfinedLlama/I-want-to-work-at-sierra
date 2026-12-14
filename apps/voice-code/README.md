@@ -107,7 +107,9 @@ It parses a private temporary copy with the isolated `/usr/bin/python3` interpre
 The check never executes the snippet.
 The parser accepts indented blocks and some continuation clauses by adjusting only the copy.
 For Neovim insertion, the copy starts with the indentation already before the cursor.
-A characterwise Visual selection replaces part of a line, so its replacement is not checked on its own.
+For characterwise Visual selections, VoiceCode checks a copy of the captured excerpt with just the selected bytes replaced.
+The excerpt can end in the middle of a block, which can prevent validation even for a valid edit.
+If the selection falls outside the excerpt or the edited excerpt fails to parse, select complete lines with Shift+V and retry.
 Its grammar depends on the installed interpreter, and it cannot guarantee that the snippet is correct in the surrounding file.
 Replies larger than 256 KiB, unavailable checks and syntax errors block insertion.
 

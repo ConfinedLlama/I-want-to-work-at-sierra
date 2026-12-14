@@ -180,16 +180,62 @@ private func neovimPlacement(mode: String, line: String, column: Int) -> PythonP
   }
 }
 
-@Test func characterwiseSelectionsAreNotCheckedAsStandaloneStatements() async throws {
+private func selectedEntry() -> EditorContext {
+  let prefix = "label = '🐍'\ndata = {'猫': 1, "
+  let selected = "'猫': 1,"
+  return EditorContext(
+    file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 32,
+    column: "data = {'猫': 1, ".utf8.count, mode: "v", startLine: 31,
+    code: prefix + selected + "}", selection: selected, selectionOffset: prefix.utf8.count,
+    identifiers: [], openFiles: [])
+}
+
+@Test func characterwiseEditsCheckTheExactOccurrenceWithoutChangingTheReply() async throws {
+  let context = selectedEntry()
+  let placement = PythonPlacement(neovim: context)
   let fragment = "'a': 1, 'b': 2,"
-  try await PythonSyntax.validate(
-    fragment, placement: neovimPlacement(mode: "v", line: "    data = {'a': 1}", column: 12)
-  ) { _ in
-    Issue.record("A characterwise fragment should not reach the parser.")
-    return "ok"
+  let server = try await ReadinessHTTPFixture.start(
+    body: pythonResponse(fragment), nextBodies: [pythonResponse("'a': 1, 'b': ),")])
+  defer { server.stop() }
+  let settings = Settings(
+    whisper: "", model: "", ollama: server.address, codingModel: "fixture", nvim: "", socket: "",
+    useContext: true)
+  let reply = try await Models.code(
+    instruction: "replace the entry", settings: settings, context: context, selectedText: "",
+    placement: placement)
+  #expect(reply.code == fragment)
+  #expect(
+    try placement.source(for: reply.code)
+      == Data("label = '🐍'\ndata = {'猫': 1, 'a': 1, 'b': 2,}".utf8))
+  do {
+    _ = try await Models.code(
+      instruction: "replace the entry", settings: settings, context: context, selectedText: "",
+      placement: placement)
+    Issue.record("Malformed dictionary fragment reached insertion")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 2"))
+    #expect(!error.localizedDescription.contains("猫"))
+  }
+  // Valid as a standalone statement, invalid in the selected dictionary.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("x = 2", placement: placement)
   }
   await #expect(throws: VoiceError.self) {
     try await PythonSyntax.validate(
       fragment, placement: neovimPlacement(mode: "V", line: "    data = {'a': 1}", column: 12))
+  }
+}
+
+@Test func characterwiseEditsNeverGuessWhenTheSelectionIsOutsideTheExcerpt() async {
+  for offset in [nil, -1, 0, Int.max] as [Int?] {
+    var context = selectedEntry()
+    context.selectionOffset = offset
+    let placement = PythonPlacement(neovim: context)
+    await #expect(throws: VoiceError.self) {
+      try await PythonSyntax.validate("x", placement: placement) { _ in
+        Issue.record("A missing or mismatched selection must fail before parsing")
+        return "ok"
+      }
+    }
   }
 }

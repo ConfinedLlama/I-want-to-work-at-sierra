@@ -164,7 +164,7 @@ function M.capture()
     end
   end
   local mode = vim.api.nvim_get_mode().mode
-  local selection, selection_state = "", nil
+  local selection, selection_state, selection_offset = "", nil, nil
   if mode == "v" or mode == "V" then
     local anchor = vim.fn.getpos("v")
     local endpoint = vim.fn.getpos(".")
@@ -181,6 +181,17 @@ function M.capture()
     -- Text alone cannot identify an anchor change, especially in linewise mode.
     -- Encode a stable array as a string so the app can round-trip it unchanged.
     selection_state = vim.json.encode({ anchor, endpoint, vim.o.selection, vim.wo.virtualedit })
+    -- Keep the exact occurrence even when the selection is reversed or its text repeats.
+    -- getpos columns are one-based bytes. Virtual positions need not map to source bytes.
+    if mode == "v" and a >= first and b < first + #lines and anchor[4] == 0 and endpoint[4] == 0 then
+      local col = anchor[2] == a and anchor[3] or endpoint[3]
+      if a == b then col = math.min(anchor[3], endpoint[3]) end
+      local offset = col - 1
+      for i = 1, a - first do offset = offset + #lines[i] + 1 end
+      if #selection > 0 and code:sub(offset + 1, offset + #selection) == selection then
+        selection_offset = offset
+      end
+    end
   end
   return {
     sessionID = session_id(),
@@ -189,7 +200,7 @@ function M.capture()
     changedtick = vim.api.nvim_buf_get_changedtick(buf),
     row = cursor[1], column = cursor[2], mode = mode,
     startLine = first, code = code, selection = selection, selectionState = selection_state,
-    identifiers = identifiers, openFiles = files,
+    selectionOffset = selection_offset, identifiers = identifiers, openFiles = files,
   }
 end
 
@@ -199,7 +210,7 @@ function M.apply(path)
   -- Renaming a file or changing its language does not increment changedtick.
   for _, key in ipairs({
     "sessionID",
-    "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState",
+    "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState", "selectionOffset",
   }) do
     if before[key] ~= now[key] then
       error("Neovim changed while generating. Output is available in VoiceCode; nothing was inserted.")

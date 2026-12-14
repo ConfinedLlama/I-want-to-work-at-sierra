@@ -3,8 +3,8 @@ import VoiceCore
 
 /// Where Neovim will paste a reply, so the copy is checked as it will appear in the buffer.
 struct PythonPlacement: Sendable, Equatable {
-  var indent = ""
-  var fragment = false
+  private var indent = ""
+  private var fragment: EditorContext?
 
   static let standalone = PythonPlacement()
 
@@ -13,7 +13,7 @@ struct PythonPlacement: Sendable, Equatable {
   init(neovim context: EditorContext) {
     // A characterwise selection replaces part of a line, which cannot parse on its own.
     if context.mode == "v" {
-      fragment = true
+      fragment = context
       return
     }
     guard context.mode == "i" || context.mode == "n" else { return }
@@ -26,11 +26,27 @@ struct PythonPlacement: Sendable, Equatable {
     guard before.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) else { return }
     indent = String(decoding: before, as: UTF8.self)
   }
+
+  func source(for reply: String) throws -> Data {
+    guard let fragment else { return Data((indent + reply).utf8) }
+    var copy = Data(fragment.code.utf8)
+    guard let start = fragment.selectionOffset, copy.indices.contains(start),
+      !fragment.selection.isEmpty, copy[start...].starts(with: fragment.selection.utf8)
+    else {
+      throw VoiceError.message(
+        "Cannot locate the selection in the Neovim excerpt. Select complete lines and retry. Nothing was inserted."
+      )
+    }
+    copy.replaceSubrange(start..<(start + fragment.selection.utf8.count), with: reply.utf8)
+    return copy
+  }
+
+  var checksExcerpt: Bool { fragment != nil }
 }
 
 enum PythonSyntax {
   /// The checker reads the model response as UTF-8 data. No model text reaches the command line.
-  /// Parse snippets without the surrounding file and never rewrite the original code.
+  /// Never rewrite the original reply or the editor buffer.
   private static let checker = #"""
     import ast, re, sys, textwrap
 
@@ -70,7 +86,7 @@ enum PythonSyntax {
         "The Python reply is too large to check. Request a shorter block and retry. Nothing was inserted."
       )
     }
-    guard !placement.fragment else { return }
+    let copy = try placement.source(for: code)
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try files.createDirectory(
@@ -79,7 +95,7 @@ enum PythonSyntax {
     let source = directory.appendingPathComponent("snippet")
     guard
       files.createFile(
-        atPath: source.path, contents: Data((placement.indent + code).utf8),
+        atPath: source.path, contents: copy,
         attributes: [.posixPermissions: 0o600])
     else {
       throw VoiceError.message(
@@ -108,6 +124,11 @@ enum PythonSyntax {
       location = ""
     } else {
       throw unavailable
+    }
+    if placement.checksExcerpt {
+      throw VoiceError.message(
+        "Python syntax check failed in the Neovim excerpt\(location). The excerpt may be incomplete. Select complete lines and retry. Nothing was inserted."
+      )
     }
     throw VoiceError.message(
       "Python syntax check failed\(location). Request a complete block compatible with /usr/bin/python3 and retry. Nothing was inserted."

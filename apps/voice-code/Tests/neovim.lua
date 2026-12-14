@@ -101,12 +101,32 @@ for _, case in ipairs(selections) do
   snapshot = bridge.capture()
   check(snapshot.selection == case[4], case[1] .. " exact selected text: " .. vim.json.encode(snapshot.selection))
   check(type(snapshot.selectionState) == "string", case[1] .. " captures endpoints")
+  if mode == "v" then
+    local offset = snapshot.selectionOffset
+    check(offset and snapshot.code:sub(offset + 1, offset + #case[4]) == case[4],
+      case[1] .. " maps to the selected bytes in the excerpt")
+  end
   check(vim.api.nvim_get_mode().mode == mode and vim.api.nvim_buf_get_changedtick(0) == tick,
     case[1] .. " capture preserves editor state")
   ok, result = apply(snapshot, case[7] or "replacement")
   check(ok, case[1] .. " paste: " .. tostring(result))
   check(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), case[5]), case[1] .. " replaces only selected text")
 end
+
+reset({ "label = '🐍'", "data = {'猫': 1, '猫': 1,}" })
+vim.cmd("normal! G0f,f'vf,o")
+snapshot = bridge.capture()
+check(snapshot.selection == "'猫': 1," and snapshot.selectionOffset == #"label = '🐍'\ndata = {'猫': 1, ",
+  "Reversed selection identifies the second identical dictionary entry by byte offset")
+snapshot.selectionOffset = 0
+ok = apply(snapshot, "invalid")
+check(not ok, "Never replace text after the byte offset changes")
+
+reset(vim.fn["repeat"]({ "a" }, 125))
+vim.cmd("normal! ggvG")
+snapshot = bridge.capture()
+check(snapshot.startLine > 1 and snapshot.selectionOffset == nil,
+  "Do not guess the selection start outside the excerpt")
 
 reset({ "alpha = beta + gamma" })
 vim.cmd("normal! gg0v4l")

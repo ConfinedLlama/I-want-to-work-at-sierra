@@ -30,6 +30,7 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Syntax checks without executing generated Python, plus editable preview retries.
 - [x] Explicit local integer updates, consistent model input and clarification for missing edit targets.
 - [x] Fixed accessibility announcements after recording without reading dictated text aloud.
+- [x] Check indentation at the Neovim cursor and validate characterwise replacements in a copy of the captured code.
 
 ## Next priorities
 
@@ -41,7 +42,7 @@ Reproduce defects through the real interface before fixing them and keep regress
 4. Broaden recognition tests to real speakers, quiet speech, room noise and different languages with consent.
 5. Select among multiple Neovim sessions and show exactly which session supplies context and receives insertion.
 6. Evaluate editor symbols or syntax trees for Python bindings that the indentation heuristic misses.
-7. Evaluate syntax checking against the destination's surrounding Python block and interpreter version.
+7. Handle incomplete Python excerpts, mid-expression insertions and different destination interpreter versions.
 8. Test longer Python requests and follow-ups for unwarranted guesses or unnecessary questions.
 
 ## Evidence and boundaries

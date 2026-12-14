@@ -204,16 +204,16 @@ private func selectedEntry() -> EditorContext {
     instruction: "replace the entry", settings: settings, context: context, selectedText: "",
     placement: placement)
   #expect(reply.code == fragment)
-  #expect(
-    try placement.source(for: reply.code)
-      == Data("label = '🐍'\ndata = {'猫': 1, 'a': 1, 'b': 2,}".utf8))
+  let parsed = try placement.source(for: reply.code)
+  #expect(parsed.code == Data("data = {'猫': 1, 'a': 1, 'b': 2,}".utf8))
+  #expect(parsed.firstLine == 32)
   do {
     _ = try await Models.code(
       instruction: "replace the entry", settings: settings, context: context, selectedText: "",
       placement: placement)
     Issue.record("Malformed dictionary fragment reached insertion")
   } catch {
-    #expect(error.localizedDescription.contains("Neovim excerpt near line 2"))
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 32"))
     #expect(!error.localizedDescription.contains("猫"))
   }
   // Valid as a standalone statement, invalid in the selected dictionary.
@@ -237,5 +237,28 @@ private func selectedEntry() -> EditorContext {
         return "ok"
       }
     }
+  }
+}
+
+@Test func characterwiseEditsIgnoreBlocksCutAtTheExcerptEdges() async throws {
+  // The excerpt starts inside one function body and ends inside another, as a bounded excerpt does.
+  let prefix = [
+    "        total += item", "    return total", "", "@cache", "def label(name):", "    if name:",
+    "        return {'name': ",
+  ].joined(separator: "\n")
+  let selected = "name"
+  let suffix = ["}", "    else:", "        return None", "", "def other():", "    while True:"]
+    .joined(separator: "\n")
+  let context = EditorContext(
+    file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 56,
+    column: 22, mode: "v", startLine: 50, code: prefix + selected + suffix, selection: selected,
+    selectionOffset: prefix.utf8.count, identifiers: [], openFiles: [])
+  let placement = PythonPlacement(neovim: context)
+  try await PythonSyntax.validate("name.title()", placement: placement)
+  do {
+    try await PythonSyntax.validate("name.title(", placement: placement)
+    Issue.record("An unmatched parenthesis in the selected statement reached insertion")
+  } catch {
+    #expect(error.localizedDescription.contains("excerpt near line 56."))
   }
 }

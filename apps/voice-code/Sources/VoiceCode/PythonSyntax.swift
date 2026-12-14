@@ -27,8 +27,9 @@ struct PythonPlacement: Sendable, Equatable {
     indent = String(decoding: before, as: UTF8.self)
   }
 
-  func source(for reply: String) throws -> Data {
-    guard let fragment else { return Data((indent + reply).utf8) }
+  /// The bytes to parse and the Neovim line their first line comes from.
+  func source(for reply: String) throws -> (code: Data, firstLine: Int) {
+    guard let fragment else { return (Data((indent + reply).utf8), 1) }
     var copy = Data(fragment.code.utf8)
     guard let start = fragment.selectionOffset, copy.indices.contains(start),
       !fragment.selection.isEmpty, copy[start...].starts(with: fragment.selection.utf8)
@@ -38,7 +39,20 @@ struct PythonPlacement: Sendable, Equatable {
       )
     }
     copy.replaceSubrange(start..<(start + fragment.selection.utf8.count), with: reply.utf8)
-    return copy
+    // Parse only the top-level statement around the edit, so excerpt edges cut mid-block stay out.
+    let newline = UInt8(ascii: "\n")
+    let lineStarts = [0] + copy.indices.filter { copy[$0] == newline }.map { $0 + 1 }
+    func opensStatement(_ offset: Int) -> Bool {
+      guard offset < copy.count, let first = copy[offset...].first,
+        !" \t\r\n#)]}".utf8.contains(first)
+      else { return false }
+      let line = String(decoding: copy[offset...].prefix(9), as: UTF8.self)
+      return line.range(of: #"^(?:elif|else|except|finally)\b"#, options: .regularExpression) == nil
+    }
+    let edited = start + reply.utf8.count
+    let first = lineStarts.lastIndex { $0 <= start && opensStatement($0) } ?? 0
+    let upper = lineStarts.first { $0 > max(start, edited - 1) && opensStatement($0) } ?? copy.count
+    return (Data(copy[lineStarts[first]..<upper]), fragment.startLine + first)
   }
 
   var checksExcerpt: Bool { fragment != nil }
@@ -86,7 +100,7 @@ enum PythonSyntax {
         "The Python reply is too large to check. Request a shorter block and retry. Nothing was inserted."
       )
     }
-    let copy = try placement.source(for: code)
+    let (copy, firstLine) = try placement.source(for: code)
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try files.createDirectory(
@@ -119,7 +133,7 @@ enum PythonSyntax {
     guard result != "ok" else { return }
     let location: String
     if let line = Int(result), line > 0 {
-      location = " near line \(line)"
+      location = " near line \(firstLine + line - 1)"
     } else if result == "invalid" {
       location = ""
     } else {

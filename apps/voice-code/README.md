@@ -108,7 +108,9 @@ The check never executes the snippet.
 The parser accepts indented blocks and some continuation clauses by adjusting only the copy.
 For Neovim insertion, the copy starts with the indentation already before the cursor.
 For characterwise Visual selections, VoiceCode checks a copy of the captured excerpt with just the selected bytes replaced.
-The excerpt can end in the middle of a block, which can prevent validation even for a valid edit.
+It parses only the top-level statement around the selection, from the nearest earlier line that starts at column 0 to the next one after the edit.
+When no such line exists, the excerpt can start or end in the middle of a block, which can prevent validation even for a valid edit.
+Syntax errors are reported with the Neovim line number.
 If the selection falls outside the excerpt or the edited excerpt fails to parse, select complete lines with Shift+V and retry.
 Its grammar depends on the installed interpreter, and it cannot guarantee that the snippet is correct in the surrounding file.
 Replies larger than 256 KiB, unavailable checks and syntax errors block insertion.

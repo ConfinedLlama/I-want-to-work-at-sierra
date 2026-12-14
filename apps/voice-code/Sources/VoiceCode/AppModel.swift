@@ -5,6 +5,7 @@ import VoiceCore
 
 enum Phase: String {
   case ready = "Ready"
+  case choosingAudio = "Choosing audio"
   case preparing = "Preparing"
   case preparingRecording = "Starting microphone"
   case recording = "Listening"
@@ -72,7 +73,9 @@ enum Destination: String, CaseIterable {
     self.captureTarget = captureTarget
   }
   var busy: Bool { phase != .ready }
-  var canCancel: Bool { busy && phase != .delivering && phase != .cancelling }
+  var canCancel: Bool {
+    busy && phase != .choosingAudio && phase != .delivering && phase != .cancelling
+  }
 
   func installShortcuts(_ choice: ShortcutPreset? = nil) {
     guard !busy else { return }
@@ -256,12 +259,31 @@ enum Destination: String, CaseIterable {
     }
   }
 
-  func importAudio() {
+  func importAudio(
+    choose: @MainActor (@escaping @MainActor (URL?) -> Void) -> Void = AppModel.chooseAudio
+  ) {
     guard !busy else { return }
+    // The picker owns cancellation. Keep global shortcuts idle until the choice is final.
+    phase = .choosingAudio
+    choose { [weak self] source in
+      guard let self, self.phase == .choosingAudio else { return }
+      guard let source, source.isFileURL else {
+        self.phase = .ready
+        return
+      }
+      self.previewAudio(source)
+    }
+  }
+
+  private static func chooseAudio(completion: @escaping @MainActor (URL?) -> Void) {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.audio]
-    guard panel.runModal() == .OK, let source = panel.url else { return }
-    guard !busy else { return }
+    panel.title = "Choose audio for a preview"
+    panel.prompt = "Preview"
+    panel.begin { response in completion(response == .OK ? panel.url : nil) }
+  }
+
+  private func previewAudio(_ source: URL) {
     clearQuestion()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     capturedMode = mode
@@ -286,9 +308,16 @@ enum Destination: String, CaseIterable {
         try FileManager.default.createDirectory(
           at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let wav = folder.appendingPathComponent("input.wav")
-        _ = try await ShellFreeProcess.run(
-          executable: "/usr/bin/afconvert",
-          arguments: ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", source.path, wav.path])
+        do {
+          _ = try await ShellFreeProcess.run(
+            executable: "/usr/bin/afconvert",
+            arguments: ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", source.path, wav.path])
+        } catch {
+          try Task.checkCancellation()
+          throw VoiceError.message(
+            "Could not convert the selected audio. Choose a readable recording or export it as WAV and try again."
+          )
+        }
         try await loadContext(settings: currentSettings, destination: capturedDestination)
         transcript = try await Models.transcribe(
           audio: wav, settings: currentSettings, context: context)

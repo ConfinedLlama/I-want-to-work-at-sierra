@@ -40,7 +40,9 @@ enum Destination: String, CaseIterable {
   @Published var targetName = ""
   private let recorder: any RecordingDevice
   private let presentOverlay: @MainActor (AppModel) -> Void
-  private var timer: Timer?
+  static let recordingLimit = 120
+  private let recordingClock: @MainActor () -> ContinuousClock.Instant
+  private var meter: Task<Void, Never>?
   private var pressedKeys: Set<ShortcutKey> = []
   private var holdStartedAt: TimeInterval?
   private var target: PasteTarget?
@@ -56,6 +58,7 @@ enum Destination: String, CaseIterable {
   init(
     captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture,
     recorder: any RecordingDevice = Recorder(),
+    recordingClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
     shortcutInstaller: any ShortcutInstalling = GlobalShortcuts.shared,
     shortcutDefaults: UserDefaults = .standard,
     presentOverlay: @escaping @MainActor (AppModel) -> Void = { $0.showOverlay() }
@@ -64,6 +67,7 @@ enum Destination: String, CaseIterable {
     self.shortcutDefaults = shortcutDefaults
     shortcutPreset = ShortcutPreset.saved(in: shortcutDefaults)
     self.recorder = recorder
+    self.recordingClock = recordingClock
     self.presentOverlay = presentOverlay
     self.captureTarget = captureTarget
   }
@@ -145,18 +149,23 @@ enum Destination: String, CaseIterable {
     operation = Task { [self] in
       do {
         try await loadContext(settings: currentSettings, destination: capturedDestination)
-        try await recorder.start()
+        try await recorder.start(limit: TimeInterval(Self.recordingLimit))
         try Task.checkCancellation()
         phase = .recording
         seconds = 0
-        ticks = 0
+        level = 0
+        let started = recordingClock()
         message =
           contextNotice == nil
           ? "Listening. Release a hold or tap the shortcut again to finish."
           : "Listening without Neovim context. Release a hold or tap again to finish."
         presentOverlay(self)
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-          Task { @MainActor in self?.tick() }
+        meter = Task { [weak self] in
+          while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled, let self, self.phase == .recording else { return }
+            self.updateMeter(since: started)
+          }
         }
         operation = nil
       } catch {
@@ -168,19 +177,18 @@ enum Destination: String, CaseIterable {
     }
   }
 
-  private var ticks = 0
-  private func tick() {
-    guard phase == .recording else { return }
-    ticks += 1
+  private func updateMeter(since started: ContinuousClock.Instant) {
     level = recorder.level
-    if ticks % 10 == 0 { seconds += 1 }
-    if seconds >= 120 { finishRecording() }
+    let elapsed = Int(started.duration(to: recordingClock()).components.seconds)
+    seconds = min(Self.recordingLimit, max(0, elapsed))
+    if seconds == Self.recordingLimit { finishRecording() }
   }
 
   func cancelOperation() {
     guard canCancel else { return }
     if phase == .recording {
-      timer?.invalidate()
+      meter?.cancel()
+      meter = nil
       target = nil
       recorder.cleanup()
       phase = .ready
@@ -194,7 +202,8 @@ enum Destination: String, CaseIterable {
   }
 
   private func finishRecording() {
-    timer?.invalidate()
+    meter?.cancel()
+    meter = nil
     guard let settings = capturedSettings else { return }
     do {
       let audio = try recorder.stop()

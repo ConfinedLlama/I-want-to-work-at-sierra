@@ -168,7 +168,7 @@ enum Neovim {
 
 @MainActor protocol RecordingDevice {
   var level: Float { get }
-  func start() async throws
+  func start(limit: TimeInterval) async throws
   func stop() throws -> URL
   func cleanup()
 }
@@ -181,7 +181,7 @@ enum Neovim {
     return max(0, min(1, ((recorder?.averagePower(forChannel: 0) ?? -60) + 60) / 60))
   }
 
-  func start() async throws {
+  func start(limit: TimeInterval) async throws {
     try Task.checkCancellation()
     let allowed: Bool = try await CancellableCallback.wait { callback in
       AVCaptureDevice.requestAccess(for: .audio, completionHandler: callback)
@@ -205,7 +205,8 @@ enum Neovim {
         AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
       ])
     recorder.isMeteringEnabled = true
-    guard recorder.record() else {
+    // Stop at the audio device even if a modal or stalled UI delays the meter.
+    guard recorder.record(forDuration: limit) else {
       throw VoiceError.message("The microphone could not start recording.")
     }
     self.recorder = recorder

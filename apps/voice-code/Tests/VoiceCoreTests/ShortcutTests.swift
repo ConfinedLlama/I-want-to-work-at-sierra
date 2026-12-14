@@ -10,7 +10,11 @@ import Testing
   var finishes = 0
   var cleanups = 0
 
-  func start() async throws { starts += 1 }
+  var limits: [TimeInterval] = []
+  func start(limit: TimeInterval) async throws {
+    starts += 1
+    limits.append(limit)
+  }
   func cleanup() { cleanups += 1 }
   func stop() throws -> URL {
     finishes += 1
@@ -18,11 +22,54 @@ import Testing
     throw VoiceError.message("Test recording stopped")
   }
 
+  var now = ContinuousClock.now
   func model() -> AppModel {
-    let model = AppModel(captureTarget: { nil }, recorder: self, presentOverlay: { _ in })
+    let model = AppModel(
+      captureTarget: { nil }, recorder: self, recordingClock: { self.now }, presentOverlay: { _ in }
+    )
     model.settings.useContext = false
     return model
   }
+}
+
+@MainActor @Test func delayedMeterUsesElapsedTimeAndStopsAtTheDeviceLimit() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  #expect(recorder.limits == [120])
+  recorder.now += .seconds(119) + .milliseconds(995)
+  let deadline = ContinuousClock.now + .seconds(3)
+  while model.seconds == 0, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  #expect(model.seconds == 119)
+  #expect(model.phase == .recording)
+  recorder.now += .seconds(9)
+  try await waitForPhase(.ready, on: model)
+  #expect(model.seconds == 120)
+  #expect(recorder.finishes == 1)
+  #expect(recorder.cleanups == 1)
+}
+
+@MainActor @Test func immediatelyRestartingDoesNotInheritAnOldDeadline() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  recorder.now += .seconds(119)
+  model.cancelOperation()
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  recorder.now += .seconds(2)
+  let deadline = ContinuousClock.now + .seconds(3)
+  while model.seconds == 0, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  #expect(model.seconds == 2)
+  #expect(model.phase == .recording)
+  #expect(recorder.finishes == 0)
+  model.cancelOperation()
 }
 
 @MainActor private func waitForPhase(_ phase: Phase, on model: AppModel) async throws {

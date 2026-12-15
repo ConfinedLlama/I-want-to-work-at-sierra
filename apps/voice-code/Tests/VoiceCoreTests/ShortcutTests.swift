@@ -5,6 +5,8 @@ import Testing
 @testable import VoiceCore
 
 @MainActor private final class RecorderProbe: RecordingDevice {
+  var isRecording = true
+  var reachedLimit = false
   var level: Float { 0 }
   var starts = 0
   var finishes = 0
@@ -32,6 +34,55 @@ import Testing
   }
 }
 
+@MainActor @Test func interruptedInputStopsListeningAndCanImmediatelyRestart() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 1)
+  try await waitForPhase(.recording, on: model)
+  recorder.isRecording = false
+  try await waitForPhase(.ready, on: model)
+  #expect(model.isError)
+  #expect(model.message.contains("microphone"))
+  #expect(recorder.finishes == 0)
+  #expect(recorder.cleanups == 1)
+  #expect(model.result.isEmpty)
+  model.shortcut(.record, down: false, time: 2)
+  recorder.isRecording = true
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  #expect(!model.isError)
+  #expect(recorder.starts == 2)
+  model.cancelOperation()
+}
+
+@MainActor @Test func interruptedInputCannotSendAPartialClipOnKeyRelease() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 1)
+  try await waitForPhase(.recording, on: model)
+  recorder.isRecording = false
+  model.shortcut(.record, down: false, time: 2)
+  #expect(model.phase == .ready)
+  #expect(recorder.finishes == 0)
+  #expect(recorder.cleanups == 1)
+  #expect(model.message.contains("microphone"))
+}
+
+@MainActor @Test func deviceDeadlineBeforeTheFinalTickStillFinishesAudio() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  recorder.now += .seconds(119) + .milliseconds(975)
+  recorder.reachedLimit = Recorder.isComplete(frames: 1_919_600, rate: 16_000, limit: 120)
+  recorder.isRecording = false
+  try await waitForPhase(.ready, on: model)
+  #expect(recorder.finishes == 1)
+  #expect(recorder.cleanups == 1)
+  #expect(!Recorder.isComplete(frames: 16_000, rate: 16_000, limit: 120))
+  #expect(!Recorder.isComplete(frames: 0, rate: 0, limit: 120))
+}
+
 @MainActor @Test func delayedMeterUsesElapsedTimeAndStopsAtTheDeviceLimit() async throws {
   let recorder = RecorderProbe()
   let model = recorder.model()
@@ -48,6 +99,8 @@ import Testing
   recorder.now += .seconds(9)
   try await waitForPhase(.ready, on: model)
   #expect(model.seconds == 120)
+  #expect(model.isError)
+  #expect(model.message == "Test recording stopped")
   #expect(recorder.finishes == 1)
   #expect(recorder.cleanups == 1)
 }

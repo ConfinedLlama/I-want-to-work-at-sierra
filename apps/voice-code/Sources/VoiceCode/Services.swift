@@ -177,6 +177,8 @@ enum Neovim {
 }
 
 @MainActor protocol RecordingDevice {
+  var isRecording: Bool { get }
+  var reachedLimit: Bool { get }
   var level: Float { get }
   func start(limit: TimeInterval) async throws
   func stop() throws -> URL
@@ -184,6 +186,20 @@ enum Neovim {
 }
 
 @MainActor final class Recorder: RecordingDevice {
+  private var limit: TimeInterval = 0
+  var isRecording: Bool { recorder?.isRecording == true }
+  var reachedLimit: Bool {
+    // A device deadline can fire before the next UI tick. Check the recorded
+    // duration so an interruption during a stalled UI cannot pass as a timeout.
+    guard let recorder, let file = try? AVAudioFile(forReading: recorder.url) else { return false }
+    return Self.isComplete(frames: file.length, rate: file.fileFormat.sampleRate, limit: limit)
+  }
+
+  static func isComplete(frames: AVAudioFramePosition, rate: Double, limit: TimeInterval) -> Bool {
+    // Allow one meter interval for hardware buffer rounding at the deadline.
+    rate > 0 && limit > 0 && frames > 0 && Double(frames) / rate >= limit - 0.1
+  }
+
   private var recorder: AVAudioRecorder?
   private var folder: URL?
   var level: Float {
@@ -220,6 +236,7 @@ enum Neovim {
       throw VoiceError.message("The microphone could not start recording.")
     }
     self.recorder = recorder
+    self.limit = limit
   }
 
   func stop() throws -> URL {

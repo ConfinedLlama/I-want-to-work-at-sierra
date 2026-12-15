@@ -5,6 +5,8 @@ import Testing
 @testable import VoiceCode
 
 @MainActor private final class NoRecorder: RecordingDevice {
+  let isRecording = false
+  let reachedLimit = false
   var level: Float { 0 }
   func start(limit: TimeInterval) async throws {
     Issue.record("Import started a microphone operation")

@@ -194,6 +194,7 @@ enum VoiceNotice: String {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard !Task.isCancelled, let self, self.phase == .recording else { return }
             self.updateMeter(since: started)
+            if self.phase != .recording { return }
           }
         }
         operation = nil
@@ -210,7 +211,12 @@ enum VoiceNotice: String {
     level = recorder.level
     let elapsed = Int(started.duration(to: recordingClock()).components.seconds)
     seconds = min(Self.recordingLimit, max(0, elapsed))
-    if seconds == Self.recordingLimit { finishRecording() }
+    if seconds == Self.recordingLimit || !recorder.isRecording {
+      // The meter is finishing itself. Cancelling this task would misreport
+      // a device failure as a user cancellation.
+      meter = nil
+      finishRecording()
+    }
   }
 
   func cancelOperation() {
@@ -236,6 +242,11 @@ enum VoiceNotice: String {
     meter = nil
     guard let settings = capturedSettings else { return }
     do {
+      guard recorder.isRecording || recorder.reachedLimit else {
+        throw VoiceError.message(
+          "The microphone stopped unexpectedly. Check your input device and record again. Nothing was inserted."
+        )
+      }
       let audio = try recorder.stop()
       phase = .transcribing
       // A spoken cue before the recorder stops can be transcribed as part of the request.

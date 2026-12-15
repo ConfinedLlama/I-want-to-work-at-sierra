@@ -36,6 +36,8 @@ import Testing
 }
 
 @MainActor private final class SilentDevice: RecordingDevice {
+  var isRecording: Bool { running }
+  let reachedLimit = false
   var level: Float { 0 }
   var running = false
   var failStop = false

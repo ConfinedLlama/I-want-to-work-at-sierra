@@ -113,7 +113,9 @@ The hardware, native picker, VoiceOver and cross-app checks above still need han
 The macOS job with Swift 6.1.2 crashed compiling the original inline accessibility callback.
 Moving model creation to a factory let the job start all Swift tests.
 The first group of Python processes then exceeded several test deadlines on that runner.
-The check script now exercises both valid and invalid parser inputs before parallel tests start timing subprocesses.
-Device cancellation and timeout assertions keep their original deadlines.
+Checking the parser on valid and malformed inputs before the suite did not resolve the timeouts on a second runner.
+In a local instrumented run, 18 of 56 Python invocations overlapped at peak.
+Running Swift tests one at a time reduced that peak to one and kept all 56 invocations.
+The check script now uses this schedule while preserving explicit concurrency inside tests and all cancellation and timeout deadlines.
 
 Read the current code and rerun relevant checks before relying on these dated results.

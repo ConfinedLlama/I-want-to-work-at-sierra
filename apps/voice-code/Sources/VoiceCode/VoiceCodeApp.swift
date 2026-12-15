@@ -4,9 +4,15 @@ import SwiftUI
 import VoiceCore
 
 @main struct VoiceCodeApp: App {
-  @StateObject private var model = AppModel(announce: {
-    AccessibilityNotification.Announcement($0.rawValue).post()
-  })
+  @StateObject private var model = VoiceCodeApp.makeModel()
+
+  // Swift 6.1 crashes lowering the nested callback inside StateObject's autoclosure.
+  @MainActor private static func makeModel() -> AppModel {
+    AppModel(announce: { notice in
+      AccessibilityNotification.Announcement(notice.rawValue).post()
+    })
+  }
+
   var body: some Scene {
     WindowGroup("VoiceCode", id: "main") {
       Dashboard(model: model)

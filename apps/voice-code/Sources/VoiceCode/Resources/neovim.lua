@@ -46,7 +46,7 @@ for word in ([[
 ]]):gmatch("%a+") do reserved[word] = true end
 
 -- This is a hinting heuristic for the bounded excerpt, not a Python parser.
--- Skip comments and quoted text, carrying triple quotes across source lines.
+-- Skip comments and quoted text. Triple quotes and escaped newlines can span lines.
 local function python_code(line, quote)
   local parts, pos = {}, 1
   line = line:gsub("\\[\\'\"]", "  ")
@@ -65,7 +65,8 @@ local function python_code(line, quote)
       pos = mark + #quote
     end
   end
-  return table.concat(parts, " "), quote and #quote == 3 and quote or nil
+  local spanning = quote and (#quote == 3 or line:sub(-1) == "\\")
+  return table.concat(parts, " "), spanning and quote or nil
 end
 
 local function enclosing(scope, indent)
@@ -77,13 +78,15 @@ local opening = { ["("] = true, ["{"] = true, ["["] = true }
 
 local function scopes(lines, python, index)
   local rows, scope = {}, {}
-  local quote, depth = nil, 0
+  local quote, depth, continued = nil, 0, false
   for i, text in ipairs(lines) do
     local declaration, blank_scope
     if python then
-      local in_string = quote ~= nil
+      -- Indentation only changes scope at the beginning of a logical line.
+      local starts_line = depth == 0 and not quote and not continued
       text, quote = python_code(text, quote)
-      if depth == 0 and text:find("%S") then
+      continued = text:sub(-1) == "\\"
+      if starts_line and text:find("%S") then
         local indent = vim.fn.strdisplaywidth(text:match("^%s*"))
         scope = enclosing(scope, indent)
         local header = text:gsub("^%s*async%s+", "")
@@ -93,7 +96,7 @@ local function scopes(lines, python, index)
           declaration = vim.fn.matchstr(signature, [[^\k\+]])
           scope = { parent = scope, indent = indent, is_class = class ~= nil }
         end
-      elseif i == index and depth == 0 and not in_string then
+      elseif i == index and starts_line then
         -- Dedenting a blank insertion line should not suggest a closed function's locals.
         -- Blank lines cannot change the real scope of subsequent Python statements.
         blank_scope = enclosing(scope, vim.fn.strdisplaywidth(lines[i]:match("^%s*")))

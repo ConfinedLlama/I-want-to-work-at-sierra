@@ -273,6 +273,31 @@ check(snapshot.identifiers[1] == "local_count" and vim.tbl_contains(snapshot.ide
   "Capture nested function parameters and enclosing variables")
 check(not vim.tbl_contains(snapshot.identifiers, "private_count"), "Do not leak parameters from a later function")
 
+for _, continuation in ipairs({
+  { "    local_count = subtotal + \\", "discount" },
+  { "    local_count = subtotal + \\", "discount + \\", "fees" },
+  { "    label = 'first\\", "hidden_text' + suffix" },
+  { '    label = """first', 'hidden_text""" + suffix' },
+}) do
+  local source = { "def report(user_count):" }
+  vim.list_extend(source, continuation)
+  vim.list_extend(source, { "    return user_count", "order_count = 2" })
+  reset(source)
+  local outside = bridge.capture().identifiers
+  check(vim.tbl_contains(outside, "report") and not vim.tbl_contains(outside, "user_count")
+      and not vim.tbl_contains(outside, "discount") and not vim.tbl_contains(outside, "suffix"),
+    "A column-zero continuation cannot leak a function's names into module hints")
+  vim.api.nvim_win_set_cursor(0, { #source - 1, 4 })
+  local inside = bridge.capture().identifiers
+  check(vim.tbl_contains(inside, continuation[1]:find("label") and "suffix" or "subtotal")
+      and not vim.tbl_contains(inside, "hidden_text"),
+    "Keep the continued expression in scope and exclude string content")
+end
+
+reset({ "def report(user_count):", "    return user_count  # ignored \\", "order_count = 2" })
+check(not vim.tbl_contains(bridge.capture().identifiers, "user_count"),
+  "A trailing backslash in a comment cannot continue the function body")
+
 reset({ "class Ledger:", "    def update(self, user_count):", "        def unrelated(private_count):",
   "            return private_count", "        ", "        match_count = user_count" })
 vim.api.nvim_win_set_cursor(0, { 5, 7 })

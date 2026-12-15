@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor public enum PasteboardDelivery {
-  /// Only hold the pasteboard while the destination consumes the shortcut.
+  /// Validate the destination before changing the pasteboard and again before dispatch.
   public static func paste(
     _ text: String, on board: NSPasteboard, validate: () throws -> Void = {},
     send: () throws -> Void
@@ -35,8 +35,15 @@ import AppKit
     }
 
     do {
-      guard wroteDraft, matches(board, items: [draft], count: ownership) else {
+      guard wroteDraft else {
         throw VoiceError.message("Cannot prepare the clipboard. Copy the result from VoiceCode.")
+      }
+      // Focus can move within one app while AppKit prepares the pasteboard.
+      // Conversely, another copy can arrive while Accessibility checks focus.
+      try validate()
+      try Task.checkCancellation()
+      guard matches(board, items: [draft], count: ownership) else {
+        throw VoiceError.message("The clipboard changed. Copy the result from VoiceCode.")
       }
       try send()
       try await Task.sleep(for: .milliseconds(1200))

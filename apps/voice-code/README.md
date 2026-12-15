@@ -79,6 +79,8 @@ Changes take effect immediately, and a conflict keeps the previous working pair 
 After resolving the conflict, use **Retry** to try the pair named on the button again.
 
 The audio recorder stops after two minutes even if the window takes longer to refresh.
+If the input stops early, VoiceCode discards the partial clip and asks you to check the microphone before trying again.
+The app treats a device stop within the final 100 milliseconds of recorded audio as a normal cutoff.
 The floating indicator shows the elapsed time, input level, destination and a discard button.
 For direct Neovim edits it also shows the file name and line.
 VoiceCode posts brief accessibility announcements for transcription, completion, cancellation and errors.
@@ -91,6 +93,8 @@ Cancelling a first recording stops VoiceCode waiting for permission, but a macOS
 The first recording may take longer while macOS requests permission and Whisper loads its weights.
 VoiceCode checks for a signal before sending recordings or imported audio to Whisper.
 This catches silence and brief isolated clicks, but background noise can still produce words and very quiet speech may be missed.
+If a recording begins with digital silence, Whisper starts up to one second before the first nonzero audio window.
+This preserves quiet onsets and avoids decoding long stretches of zero samples as speech.
 
 Dictation inserts the transcript without asking an LLM to rewrite it.
 Python mode turns an instruction such as "create a function that returns the even numbers from a list" into Python code.
@@ -129,6 +133,8 @@ This local check covers short English increment, decrement, increase and decreas
 When the cursor is on an empty line after simple top-level integer assignments, try “increment the user count by two.”
 If the spoken name uniquely matches the adjacent `user_count` binding, VoiceCode can prepare `user_count += 2` locally without waiting for Ollama.
 The local rule accepts whole-number digits and English numbers from zero to ten.
+Pauses that split a single command across transcript lines still work.
+Dictation preserves the original line breaks.
 It still checks the syntax and destination before insertion.
 Short references like “rename it” without a selection or code on the cursor line prompt for a target.
 More complex instructions rely on the model, which may still guess.
@@ -137,6 +143,7 @@ When a question appears, type an answer such as `order_count` in **Workspace** a
 The reply uses the original instruction, selection, Neovim snapshot and local model settings.
 Check **Latest result** and use **Copy** to place the code yourself.
 Follow-ups never insert into the old target.
+For a Neovim request, answers keep the original cursor and selection for syntax checks even if you switch sessions.
 You can answer up to three times, with up to 2,048 UTF-8 bytes per answer.
 Cancellation and errors keep your answer for another attempt.
 **Dismiss** or a new request clears the pending question.
@@ -149,6 +156,7 @@ VoiceCode checks the app, window, field, caret range and selected text when macO
 If the target changes or clipboard formats cannot be preserved, use **Copy** in VoiceCode.
 The temporary paste is local to this Mac.
 VoiceCode restores the prior clipboard after a paste or an interrupted attempt unless another app has changed it in the meantime.
+It rechecks the destination after preparing the temporary clipboard and compares clipboard formats and bytes before restoring them.
 Applications that block synthetic paste or do not expose text-field accessibility may require **Copy** and a manual paste.
 Focus guards cannot detect every cursor move within the same text field.
 VoiceCode refuses to paste into password fields and a list of known terminal apps, and the result stays available to copy.
@@ -177,6 +185,14 @@ nvim --listen "$HOME/.cache/nvim/voicecode.sock" example.py
 ```
 
 Then click **Check connection** in VoiceCode's Setup tab.
+The Workspace shows the configured socket and the most recent captured file and line when context is enabled.
+For a second editor, use a different socket such as `~/.cache/nvim/work.sock` and check that address in Setup too.
+Choose **Workspace > Switch session** to reconnect and refresh the buffer.
+The menu lists up to eight sockets you explicitly checked during this launch.
+VoiceCode does not search for running editors.
+If the chosen socket has closed, select another session or restart the intended editor.
+VoiceCode never redirects an edit to a different socket on failure.
+Use **Save settings** to keep the current socket after quitting.
 Enable **Include connected Neovim context** to use that session while dictating in another app, including a chat.
 If the session is unreachable, Focused app dictation and previews continue without context and show a warning.
 To write directly into Neovim, choose **Neovim** as the destination.
@@ -192,6 +208,7 @@ The context contains:
 
 If the cursor line or the selection alone exceeds 24,000 bytes, move to a shorter line or reduce the selection.
 Python hints prioritize the cursor and nearby scopes, using indentation and token checks to skip comments, strings, sibling function locals and unrelated class members where possible.
+Python names retain underscores regardless of Neovim's word-motion settings.
 Whisper gets a spoken hint such as “user count” for `user_count`.
 VoiceCode considers the first 60 names, skips names longer than 64 bytes and limits the complete spoken prompt to 384 bytes.
 The coding model receives the code and selection to resolve phrases such as "increment user count" to `user_count`.

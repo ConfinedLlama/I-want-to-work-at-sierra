@@ -31,16 +31,22 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Explicit local integer updates, consistent model input and clarification for missing edit targets.
 - [x] Fixed accessibility announcements after recording without reading dictated text aloud.
 - [x] Check indentation at the Neovim cursor and validate characterwise replacements in a copy of the captured code.
+- [x] Detect unexpected stops during recording and discard partial clips before transcription.
+- [x] Suppress clicks across audio windows and skip long zero-valued prefixes in Whisper.
+- [x] Recheck paste targets and detect clipboard changes made without an ownership change.
+- [x] Switch between explicitly checked Neovim sockets and refresh the selected file.
+- [x] Keep Python identifiers intact across custom word settings, continuations and split speech segments.
+- [x] Preserve the original syntax placement for preview-only answers to Python questions.
 
 ## Next priorities
 
 1. Verify physical keyboard shortcuts, live microphone capture, and actual cross-app paste after the user grants macOS permissions.
    Synthetic shortcut attempts did not demonstrate activation, so this remains unverified.
    Check both recording gestures and the three modifier pairs in a disposable text field.
-2. Check native picker completion, keyboard navigation, VoiceOver output and recovery from disconnected audio devices.
+2. Check native picker completion, keyboard navigation, VoiceOver output and a physical input disconnect.
 3. Measure end-to-end latency and evaluate keeping Whisper warm against memory use and cancellation cost.
 4. Broaden recognition tests to real speakers, quiet speech, room noise and different languages with consent.
-5. Select among multiple Neovim sessions and show exactly which session supplies context and receives insertion.
+5. Verify switching sessions during interactive use with two open projects, including identical file names and a restarted editor.
 6. Evaluate editor symbols or syntax trees for Python bindings that the indentation heuristic misses.
 7. Handle incomplete Python excerpts, mid-expression insertions and different destination interpreter versions.
 8. Test longer Python requests and follow-ups for unwarranted guesses or unnecessary questions.
@@ -92,5 +98,16 @@ No generated code was run.
 
 Offscreen renders covered the recording overlay, retry card and model picker controls.
 The audio chooser completion was simulated and microphone, physical hotkeys, audible VoiceOver feedback and cross-app paste remain unverified.
+
+On December 15, 2026, a click spanning two analysis windows and 30 seconds of leading digital silence each prompted an unwanted “Thank you” from local Whisper.
+In synthetic import tests after the change, the click was rejected and the spoken instruction after silence was preserved.
+A command split by a pause produced the preview `user_count += 2` using local Whisper and an isolated Neovim buffer without contacting Ollama.
+The buffer was unchanged.
+
+Two headless Neovim sessions verified switching, refreshing the file and refusing a closed socket.
+An answer to a clarification accepted an indented two-line replacement in a disposable function.
+Private pasteboards reproduced clipboard changes without an ownership change.
+Simulated input loss reproduced a recording that stayed in Listening and a premature shortcut release that could submit partial audio.
+The hardware, native picker, VoiceOver and cross-app checks above still need hands-on verification.
 
 Read the current code and rerun relevant checks before relying on these dated results.

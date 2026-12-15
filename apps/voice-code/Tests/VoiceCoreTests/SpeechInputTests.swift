@@ -45,7 +45,7 @@ private func recording(_ samples: [Int16]) throws -> URL {
 }
 
 private enum SilentFixture: CaseIterable {
-  case empty, digitalSilence, nearSilence, offset, click
+  case empty, digitalSilence, nearSilence, offset, click, boundaryClick
 
   var samples: [Int16] {
     switch self {
@@ -54,6 +54,9 @@ private enum SilentFixture: CaseIterable {
     case .nearSilence: (0..<32000).map { $0.isMultiple(of: 2) ? 2 : -2 }
     case .offset: Array(repeating: 200, count: 32000)
     case .click: Array(repeating: 0, count: 16000) + [32000] + Array(repeating: 0, count: 15999)
+    case .boundaryClick:
+      // A bipolar impulse lands on both sides of the one-second boundary.
+      Array(repeating: 0, count: 15999) + [32000, -32000] + Array(repeating: 0, count: 15999)
     }
   }
 }

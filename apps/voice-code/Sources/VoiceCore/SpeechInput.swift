@@ -45,10 +45,10 @@ public enum SpeechInput {
       throw VoiceError.message("Could not prepare the audio. Record again or try another file.")
     }
 
-    // Look for two adjacent 10 ms windows above about -72 dBFS, ignoring DC offset.
-    // This excludes isolated clicks and quantization noise without averaging away quiet speech.
+    // A click lasting up to 10 ms can straddle two 10 ms windows. Requiring three
+    // consecutive windows above about -72 dBFS rules it out even across a boundary.
     let threshold = 8.0 / 32768
-    var previousActive = false
+    var activeWindows = 0
     while file.framePosition < file.length {
       try Task.checkCancellation()
       try file.read(into: buffer)
@@ -63,8 +63,8 @@ public enum SpeechInput {
       }
       let mean = sum / Double(frames)
       let active = squares / Double(frames) - mean * mean > threshold * threshold
-      if previousActive && active { return true }
-      previousActive = active
+      activeWindows = active ? activeWindows + 1 : 0
+      if activeWindows == 3 { return true }
     }
     return false
   }

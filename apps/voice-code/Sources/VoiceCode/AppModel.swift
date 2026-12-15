@@ -36,7 +36,17 @@ enum VoiceNotice: String {
   @Published var mode: VoiceMode = .dictation
   @Published var destination: Destination = .focusedApp
   @Published var phase: Phase = .ready
-  @Published var settings = Settings.load()
+  @Published var settings = Settings.load() {
+    didSet {
+      guard oldValue.socket != settings.socket || oldValue.nvim != settings.nvim else { return }
+      context = nil
+      contextNotice = nil
+      if !busy {
+        isError = false
+        message = "Neovim settings changed. Check the connection to see the active file."
+      }
+    }
+  }
   @Published var transcript = ""
   @Published var result = ""
   @Published var message = "Tap the recording shortcut in a text field, or hold it while you speak."
@@ -478,7 +488,8 @@ enum VoiceNotice: String {
         var next = original
         let output = try await next.respond(reply)
         try Task.checkCancellation()
-        context = original.context
+        // The pending question keeps its original snapshot. A later connection
+        // check may already be showing a different session in the workspace.
         transcript = original.instruction
         targetName = "Preview only"
         clearQuestion()
@@ -513,6 +524,11 @@ enum VoiceNotice: String {
 
   func checkContext() {
     guard !busy else { return }
+    let requested = settings
+    context = nil
+    contextNotice = nil
+    isError = false
+    message = "Checking the Neovim connection..."
     phase = .preparing
     operation = Task {
       defer {
@@ -520,12 +536,13 @@ enum VoiceNotice: String {
         phase = .ready
       }
       do {
-        let snapshot = try await Neovim.capture(settings: settings)
+        let snapshot = try await Neovim.capture(settings: requested)
         try Task.checkCancellation()
+        guard settings.socket == requested.socket && settings.nvim == requested.nvim else {
+          throw VoiceError.message("Neovim settings changed. Check the connection again.")
+        }
         context = snapshot
-        contextNotice = nil
-        message =
-          "Connected to \(context?.file.isEmpty == false ? context!.file : "an unnamed buffer")."
+        message = "Connected to \(snapshot.file.isEmpty ? "an unnamed buffer" : snapshot.file)."
         isError = false
       } catch {
         context = nil

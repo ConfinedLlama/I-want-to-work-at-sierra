@@ -4,8 +4,8 @@ import Testing
 @testable import VoiceCode
 @testable import VoiceCore
 
-private func withEditor<T>(
-  settings: Settings, file: URL, perform: () async throws -> T
+@MainActor private func withEditor<T>(
+  settings: Settings, file: URL, perform: @MainActor () async throws -> T
 ) async throws -> T {
   // The receipt ensures the server is listening and the same file has finished loading.
   let receipt = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
@@ -30,7 +30,7 @@ private func withEditor<T>(
   return try await perform()
 }
 
-@Test func replacingNeovimAtTheSameSocketCannotReceiveAPendingEdit() async throws {
+@MainActor @Test func replacingNeovimAtTheSameSocketCannotReceiveAPendingEdit() async throws {
   // Keep the Unix socket path under the macOS path limit.
   let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(
@@ -67,5 +67,42 @@ private func withEditor<T>(
     try await Neovim.insert("# fresh", context: current, settings: settings)
     let updated = try await Neovim.capture(settings: settings)
     #expect(updated.code == "# fresh\ncount = 4")
+  }
+}
+
+@MainActor private func waitForConnection(_ model: AppModel) async throws {
+  let deadline = ContinuousClock.now + .seconds(10)
+  while model.busy && ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(!model.busy)
+}
+
+@MainActor @Test func editedConnectionCannotAdvertiseThePreviousBuffer() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("previous.py")
+  try "previous = 4\n".write(to: file, atomically: true, encoding: .utf8)
+  let model = AppModel(captureTarget: { nil })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.settings.socket = folder.appendingPathComponent("first.sock").path
+  try await withEditor(settings: model.settings, file: file) {
+    model.checkContext()
+    try await waitForConnection(model)
+    try #require(model.context?.file.hasSuffix("previous.py") == true)
+    model.settings.codingModel = "another-model"
+    #expect(model.context != nil)
+    let old = model.settings.socket
+    model.settings.socket = folder.appendingPathComponent("other.sock").path
+    #expect(model.context == nil)
+    #expect(!model.message.contains("previous.py"))
+    model.settings.socket = old
+    model.checkContext()
+    model.settings.nvim = ""
+    try await waitForConnection(model)
+    #expect(model.context == nil)
+    #expect(model.isError)
   }
 }

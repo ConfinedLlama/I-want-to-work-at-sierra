@@ -154,8 +154,6 @@ struct NeovimConnectionFailure: LocalizedError {
 }
 
 enum Neovim {
-  static var bridge: URL { Bundle.module.url(forResource: "neovim", withExtension: "lua")! }
-
   private static func evaluate(_ lua: String, settings: Settings) async throws -> String {
     let expression = LuaExpression.vim(lua)
     do {
@@ -168,12 +166,14 @@ enum Neovim {
   }
 
   static func capture(settings: Settings) async throws -> EditorContext {
+    let bridge = try VoiceScript.neovim.url()
     let lua = "dofile(\(LuaExpression.string(bridge.path))).capture()"
     let result = try await evaluate(lua, settings: settings)
     return try JSONDecoder().decode(EditorContext.self, from: Data(result.utf8))
   }
 
   static func insert(_ text: String, context: EditorContext, settings: Settings) async throws {
+    let bridge = try VoiceScript.neovim.url()
     struct Payload: Encodable {
       let text: String
       let context: EditorContext

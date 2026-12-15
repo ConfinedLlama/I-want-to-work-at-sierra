@@ -236,6 +236,8 @@ The script runs Swift tests one at a time so unrelated Python launches cannot co
 The tests for concurrent commands and cancellation still run overlapping tasks.
 Running `bash scripts/build-app.sh` separately installs the app in `~/Applications/VoiceCode.app` by default, outside potentially synced Desktop folders that can invalidate bundle signatures.
 Pass a destination path as the first argument to `build-app.sh` to override it.
+The build copies `neovim.lua` and `check_python.py` directly into the app's `Contents/Resources` folder and verifies them before signing.
+If VoiceCode reports a missing script, rebuild the app from this checkout.
 The app is ad-hoc signed for local use; it is not a notarized public release.
 Rebuilding can require granting macOS permissions again.
 

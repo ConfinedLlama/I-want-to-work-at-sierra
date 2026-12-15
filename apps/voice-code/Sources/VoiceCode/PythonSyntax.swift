@@ -54,9 +54,7 @@ struct PythonPlacement: Sendable, Equatable {
 
 enum PythonSyntax {
   private static func parse(_ file: URL) async throws -> String {
-    guard let checker = Bundle.module.url(forResource: "check_python", withExtension: "py") else {
-      throw VoiceError.message("Missing bundled Python syntax checker.")
-    }
+    let checker = try VoiceScript.python.url()
     // Isolated mode excludes the working directory, user packages and PYTHON* variables.
     // Skip site initialization too, so the check never runs installed startup hooks.
     return try await ShellFreeProcess.run(

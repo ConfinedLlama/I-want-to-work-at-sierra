@@ -37,6 +37,7 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Switch between explicitly checked Neovim sockets and refresh the selected file.
 - [x] Keep Python identifiers intact across custom word settings, continuations and split speech segments.
 - [x] Preserve the original syntax placement for preview-only answers to Python questions.
+- [x] Load the packaged Neovim and Python scripts independently of SwiftPM's build layout.
 
 ## Next priorities
 
@@ -117,5 +118,8 @@ Checking the parser on valid and malformed inputs before the suite did not resol
 In a local instrumented run, 18 of 56 Python invocations overlapped at peak.
 Running Swift tests one at a time reduced that peak to one and kept all 56 invocations.
 The check script now uses this schedule while preserving explicit concurrency inside tests and all cancellation and timeout deadlines.
+On the next macOS runner all 143 Swift tests and 154 Neovim checks passed, exposing a separate failure when packaging the flat SwiftPM bundle.
+A disposable app containing the native SwiftPM resource accessor read the build directory even though the app included the scripts.
+Packaged builds now read both scripts directly from the app and report a missing file without trying the build directory.
 
 Read the current code and rerun relevant checks before relying on these dated results.

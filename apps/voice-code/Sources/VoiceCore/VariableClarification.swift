@@ -9,10 +9,14 @@ extension CodeReply {
     guard let context, context.filetype == "python", context.selection.isEmpty,
       selectedText.isEmpty, context.mode == "n" || context.mode == "i", context.column == 0
     else { return nil }
-    let command = instruction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard instruction.utf8.count <= 256 else { return nil }
+    // Whisper may split one spoken instruction across timestamp segments.
+    // Normalize just this local match, leaving the transcript and dictation intact.
+    let command = instruction.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      .lowercased()
     let update =
       #/^(?:please +)?(increment|decrement|increase|decrease) +(?:the +)?([a-z][a-z0-9_]*(?: +[a-z0-9_]+)*)[.!?]?$/#
-    guard command.utf8.count <= 256, let match = command.wholeMatch(of: update) else { return nil }
+    guard let match = command.wholeMatch(of: update) else { return nil }
     let verb = match.1
     var words = match.2.split(separator: " ")
     let amount: Int

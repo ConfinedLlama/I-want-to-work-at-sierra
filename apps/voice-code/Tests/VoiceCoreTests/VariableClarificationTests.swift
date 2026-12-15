@@ -25,6 +25,8 @@ private func counters(
   settings.ollama = server.address
   for (instruction, expected) in [
     ("Increment the user count by 2.", "user_count += 2"),
+    ("Increment the user count\nby 2", "user_count += 2"),
+    ("Please\tdecrease the order\r\ncount by 3.", "order_count -= 3"),
     ("Please decrease order count by three!", "order_count -= 3"),
     ("Decrement USER_COUNT", "user_count -= 1"),
     ("increase the order count by 012", "order_count += 12"),
@@ -49,6 +51,9 @@ private func counters(
   #expect(answer("increment user count by -2") == nil)
   #expect(answer("increase user count") == nil)
   #expect(answer("increment user count if positive") == nil)
+  #expect(answer("increment user count\nprint the result") == nil)
+  #expect(answer("increment user count\nby 2\ndecrement order count by 1") == nil)
+  #expect(answer("increment user count" + String(repeating: "\n", count: 256)) == nil)
   #expect(answer("increment user count", counters(["USER_COUNT", "user_count"])) == nil)
   #expect(answer("increment user count", counters(language: "lua")) == nil)
   #expect(answer("increment user count", counters(selection: "user_count")) == nil)

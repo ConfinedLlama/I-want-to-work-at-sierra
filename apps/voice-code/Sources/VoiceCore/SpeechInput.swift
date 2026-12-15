@@ -23,12 +23,6 @@ public enum SpeechInput {
     "No speech detected. Try speaking closer to the microphone or choose audio with speech.")
 
   /// Both microphone and imported audio reach this boundary as 16 kHz mono WAV.
-  public static func transcribe(audio: URL, recognize: () async throws -> String) async throws
-    -> String
-  {
-    try await transcribe(audio: audio) { _ in try await recognize() }
-  }
-
   public static func transcribe(
     audio: URL, recognize: (_ offsetMilliseconds: Int) async throws -> String
   ) async throws -> String {

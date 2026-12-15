@@ -101,12 +101,32 @@ for _, case in ipairs(selections) do
   snapshot = bridge.capture()
   check(snapshot.selection == case[4], case[1] .. " exact selected text: " .. vim.json.encode(snapshot.selection))
   check(type(snapshot.selectionState) == "string", case[1] .. " captures endpoints")
+  if mode == "v" then
+    local offset = snapshot.selectionOffset
+    check(offset and snapshot.code:sub(offset + 1, offset + #case[4]) == case[4],
+      case[1] .. " maps to the selected bytes in the excerpt")
+  end
   check(vim.api.nvim_get_mode().mode == mode and vim.api.nvim_buf_get_changedtick(0) == tick,
     case[1] .. " capture preserves editor state")
   ok, result = apply(snapshot, case[7] or "replacement")
   check(ok, case[1] .. " paste: " .. tostring(result))
   check(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), case[5]), case[1] .. " replaces only selected text")
 end
+
+reset({ "label = '🐍'", "data = {'猫': 1, '猫': 1,}" })
+vim.cmd("normal! G0f,f'vf,o")
+snapshot = bridge.capture()
+check(snapshot.selection == "'猫': 1," and snapshot.selectionOffset == #"label = '🐍'\ndata = {'猫': 1, ",
+  "Reversed selection identifies the second identical dictionary entry by byte offset")
+snapshot.selectionOffset = 0
+ok = apply(snapshot, "invalid")
+check(not ok, "Never replace text after the byte offset changes")
+
+reset(vim.fn["repeat"]({ "a" }, 125))
+vim.cmd("normal! ggvG")
+snapshot = bridge.capture()
+check(snapshot.startLine > 1 and snapshot.selectionOffset == nil,
+  "Do not guess the selection start outside the excerpt")
 
 reset({ "alpha = beta + gamma" })
 vim.cmd("normal! gg0v4l")
@@ -253,6 +273,31 @@ check(snapshot.identifiers[1] == "local_count" and vim.tbl_contains(snapshot.ide
   "Capture nested function parameters and enclosing variables")
 check(not vim.tbl_contains(snapshot.identifiers, "private_count"), "Do not leak parameters from a later function")
 
+for _, continuation in ipairs({
+  { "    local_count = subtotal + \\", "discount" },
+  { "    local_count = subtotal + \\", "discount + \\", "fees" },
+  { "    label = 'first\\", "hidden_text' + suffix" },
+  { '    label = """first', 'hidden_text""" + suffix' },
+}) do
+  local source = { "def report(user_count):" }
+  vim.list_extend(source, continuation)
+  vim.list_extend(source, { "    return user_count", "order_count = 2" })
+  reset(source)
+  local outside = bridge.capture().identifiers
+  check(vim.tbl_contains(outside, "report") and not vim.tbl_contains(outside, "user_count")
+      and not vim.tbl_contains(outside, "discount") and not vim.tbl_contains(outside, "suffix"),
+    "A column-zero continuation cannot leak a function's names into module hints")
+  vim.api.nvim_win_set_cursor(0, { #source - 1, 4 })
+  local inside = bridge.capture().identifiers
+  check(vim.tbl_contains(inside, continuation[1]:find("label") and "suffix" or "subtotal")
+      and not vim.tbl_contains(inside, "hidden_text"),
+    "Keep the continued expression in scope and exclude string content")
+end
+
+reset({ "def report(user_count):", "    return user_count  # ignored \\", "order_count = 2" })
+check(not vim.tbl_contains(bridge.capture().identifiers, "user_count"),
+  "A trailing backslash in a comment cannot continue the function body")
+
 reset({ "class Ledger:", "    def update(self, user_count):", "        def unrelated(private_count):",
   "            return private_count", "        ", "        match_count = user_count" })
 vim.api.nvim_win_set_cursor(0, { 5, 7 })
@@ -261,12 +306,57 @@ check(vim.tbl_contains(snapshot.identifiers, "user_count") and not vim.tbl_conta
   "On an indented blank line, use the parent scope after a nested function")
 check(vim.tbl_contains(snapshot.identifiers, "match_count"), "A blank cursor row preserves later local bindings")
 
+reset({
+  "def make_ledger(outer):",
+  "    class Ledger:",
+  "        retry_count = 10",
+  "        def update(self, user_count):",
+  "            return user_count",
+  "        def reset(self):",
+  "            return self.retry_count",
+  "    return Ledger",
+})
+vim.api.nvim_win_set_cursor(0, { 5, 19 })
+local method = bridge.capture().identifiers
+check(method[1] == "user_count" and not vim.tbl_contains(method, "retry_count"),
+  "A class attribute is not a second bare counter in a method")
+check(not vim.tbl_contains(method, "reset") and vim.tbl_contains(method, "Ledger"),
+  "A sibling method needs a receiver, while the class name is available from its enclosing scope")
+check(vim.tbl_contains(method, "outer"), "A method can still see an enclosing function's variables")
+vim.api.nvim_win_set_cursor(0, { 3, 8 })
+check(bridge.capture().identifiers[1] == "retry_count", "Inside a class body its names remain available")
+vim.api.nvim_win_set_cursor(0, { 7, 27 })
+check(bridge.capture().identifiers[1] == "retry_count", "Preserve explicit attribute references in methods")
+
 reset({ "result = f'status {value}' + r'raw_text'", "tail = " .. string.rep("x", 129), "ok = result" })
 snapshot = bridge.capture()
 check(not vim.tbl_contains(snapshot.identifiers, "f") and not vim.tbl_contains(snapshot.identifiers, "r"),
   "String prefixes do not become variable hints")
 check(not vim.tbl_contains(snapshot.identifiers, string.rep("x", 129)), "Skip long opaque tokens")
 check(#vim.tbl_filter(function(name) return name == "result" end, snapshot.identifiers) == 1, "Deduplicate names")
+
+reset({
+  "def build_report(user_count, order_count):",
+  "    sent_count = order_count-user_count",
+  "    notes = 'ignored_count'; 汇总数 = sent_count",
+  "    return sent_count",
+  "def after_report():",
+  "    return 1",
+})
+-- Many editing configurations split snake case for word motions or join hyphenated words.
+local custom_words = "@,48-57,192-255,-,."
+vim.bo.iskeyword = custom_words
+vim.api.nvim_win_set_cursor(0, { 2, #"    sent_count = order_count-user" })
+local names = bridge.capture().identifiers
+check(names[1] == "user_count" and vim.tbl_contains(names, "order_count")
+    and vim.tbl_contains(names, "sent_count"), "Python identifiers follow syntax regardless of word motions")
+check(vim.tbl_contains(names, "after_report") and not vim.tbl_contains(names, "count")
+    and not vim.tbl_contains(names, "count-user"), "Retain whole declarations and exclude name fragments")
+vim.api.nvim_win_set_cursor(0, { 3, #"    notes = 'ignored_count'; 汇" })
+names = bridge.capture().identifiers
+check(names[1] == "汇总数" and not vim.tbl_contains(names, "ignored_count"),
+  "Rank Unicode names after a quoted literal by their actual cursor position")
+check(vim.bo.iskeyword == custom_words, "Capturing identifiers leaves the user's word settings untouched")
 
 reset({ "let stale = 0", "let current = 1" })
 vim.bo.filetype = "javascript"

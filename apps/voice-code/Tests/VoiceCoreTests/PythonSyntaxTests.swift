@@ -1,0 +1,295 @@
+import Foundation
+import Testing
+
+@testable import VoiceCode
+@testable import VoiceCore
+
+private func pythonResponse(_ code: String, question: String = "") throws -> String {
+  let encoded = try JSONEncoder().encode(["code": code, "question": question])
+  let body = try JSONEncoder().encode([
+    "message": ["content": String(decoding: encoded, as: UTF8.self)]
+  ])
+  return String(decoding: body, as: UTF8.self)
+}
+
+@MainActor @Test func invalidPythonCannotReachInsertionAndAValidRetryPreservesFormatting()
+  async throws
+{
+  let invalid = "def total(items):\n    private_name = )"
+  let valid = "def total(items):\n    return sum(items)\n"
+  let server = try await ReadinessHTTPFixture.start(
+    body: pythonResponse(invalid), nextBodies: [pythonResponse(valid)])
+  defer { server.stop() }
+  var settings = Settings.load()
+  settings.ollama = server.address
+  var deliveries: [String] = []
+  func generate() async throws {
+    _ = try await PipelineCoordinator.run(
+      transcript: "sum the items", mode: .python, intent: .insert,
+      generate: { text in
+        try await Models.code(instruction: text, settings: settings, context: nil, selectedText: "")
+      },
+      deliver: { deliveries.append($0) })
+  }
+  do {
+    try await generate()
+    Issue.record("Malformed Python should have been rejected.")
+  } catch {
+    #expect(error.localizedDescription.contains("line 2"))
+    #expect(error.localizedDescription.contains("retry"))
+    #expect(!error.localizedDescription.contains("private_name"))
+  }
+  #expect(deliveries.isEmpty)
+  try await generate()
+  #expect(deliveries == [valid])
+}
+
+@MainActor @Test func syntaxErrorsKeepTheClarificationAndAnswerAvailableForRetry() async throws {
+  let server = try await ReadinessHTTPFixture.start(
+    body: pythonResponse("", question: "Which count?"),
+    nextBodies: [pythonResponse("user_count +="), pythonResponse("user_count += 1")])
+  defer { server.stop() }
+  let model = AppModel(captureTarget: { nil })
+  model.mode = .python
+  model.input = "increment count"
+  model.settings.useContext = false
+  model.settings.ollama = server.address
+  func waitForReady() async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while model.busy && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(!model.busy)
+  }
+  model.tryInstruction()
+  try await waitForReady()
+  try #require(model.pendingQuestion?.question == "Which count?")
+  model.answer = "user_count"
+  model.answerQuestion()
+  try await waitForReady()
+  #expect(model.isError)
+  #expect(model.result.isEmpty)
+  #expect(model.pendingQuestion?.question == "Which count?")
+  #expect(model.answer == "user_count")
+  model.answerQuestion()
+  try await waitForReady()
+  #expect(!model.isError)
+  #expect(model.result == "user_count += 1")
+}
+
+@Test(
+  .serialized,
+  arguments: [
+    "    return café + 1\n",
+    "    elif ready:\n        return target\n",
+    "else:\n    total = 0",
+    "except ValueError:\n    return None",
+    "finally:\n    close()",
+    "raise RuntimeError('This valid snippet must never run')",
+  ])
+func syntaxCheckAcceptsPythonSnippetsWithoutRunningThem(code: String) async throws {
+  try await PythonSyntax.validate(code)
+}
+
+@Test(
+  .serialized,
+  arguments: [
+    "while True:\n",
+    "except ValueError:\n    count = ]",
+    "if enabled:\n    run()\n  bad_indent()",
+    "total = 1\u{0}2",
+    "def broken()\n    pass",
+  ])
+func syntaxCheckRejectsMalformedBlocks(code: String) async {
+  do {
+    try await PythonSyntax.validate(code)
+    Issue.record("Invalid syntax reached the user.")
+  } catch {
+    #expect(error.localizedDescription.contains("syntax check failed"))
+  }
+}
+
+@Test func syntaxCheckRejectsOversizedSourceBeforeLaunchingPython() async {
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(String(repeating: "é", count: 140_000)) { _ in
+      Issue.record("Oversized input should not reach the parser.")
+      return "ok"
+    }
+  }
+}
+
+@Test func unavailablePythonFailsClosedWithoutExposingSource() async {
+  do {
+    try await PythonSyntax.validate("private_name = 42") { _ in
+      throw VoiceError.message("private_name")
+    }
+    Issue.record("Missing Python must prevent delivery.")
+  } catch {
+    #expect(error.localizedDescription.contains("Xcode Command Line Tools"))
+    #expect(!error.localizedDescription.contains("private_name"))
+  }
+}
+
+@Test func cancelledSyntaxCheckRemovesPrivateSourceBeforeReturning() async throws {
+  let source = "π = 3.14"
+  let (paths, writer) = AsyncStream.makeStream(of: URL.self)
+  let task = Task {
+    defer { writer.finish() }
+    try await PythonSyntax.validate(source) { file in
+      writer.yield(file)
+      try await Task.sleep(for: .seconds(10))
+      return "ok"
+    }
+  }
+  defer { task.cancel() }
+  var iterator = paths.makeAsyncIterator()
+  let file = try #require(await iterator.next())
+  let directory = file.deletingLastPathComponent()
+  let files = FileManager.default
+  #expect(try String(contentsOf: file, encoding: .utf8) == source)
+  #expect(try files.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+  #expect(try files.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o700)
+  task.cancel()
+  await #expect(throws: CancellationError.self) { try await task.value }
+  #expect(!files.fileExists(atPath: directory.path))
+}
+
+private func neovimPlacement(mode: String, line: String, column: Int) -> PythonPlacement {
+  PythonPlacement(
+    neovim: EditorContext(
+      file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 2,
+      column: column, mode: mode, startLine: 1, code: "def f():\n\(line)\nreturn_value = 0\n",
+      selection: "", identifiers: [], openFiles: []))
+}
+
+@Test func syntaxCheckUsesTheIndentationBeforeTheNeovimCursor() async throws {
+  // Neovim pastes later lines as written, so a valid reply at column 4 indents only them.
+  let reply = "x = 1\n    y = 2"
+  try await PythonSyntax.validate(
+    reply, placement: neovimPlacement(mode: "i", line: "    ", column: 4))
+  try await PythonSyntax.validate(
+    reply, placement: neovimPlacement(mode: "n", line: "    ", column: 3))
+  await #expect(throws: VoiceError.self) { try await PythonSyntax.validate(reply) }
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      "    x = 1\n    y = 2", placement: neovimPlacement(mode: "i", line: "    ", column: 4))
+  }
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      reply, placement: neovimPlacement(mode: "i", line: "    z = ", column: 8))
+  }
+}
+
+private func selectedEntry() -> EditorContext {
+  let prefix = "label = '🐍'\ndata = {'猫': 1, "
+  let selected = "'猫': 1,"
+  return EditorContext(
+    file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 32,
+    column: "data = {'猫': 1, ".utf8.count, mode: "v", startLine: 31,
+    code: prefix + selected + "}", selection: selected, selectionOffset: prefix.utf8.count,
+    identifiers: [], openFiles: [])
+}
+
+@Test func characterwiseEditsCheckTheExactOccurrenceWithoutChangingTheReply() async throws {
+  let context = selectedEntry()
+  let placement = PythonPlacement(neovim: context)
+  let fragment = "'a': 1, 'b': 2,"
+  let server = try await ReadinessHTTPFixture.start(
+    body: pythonResponse(fragment), nextBodies: [pythonResponse("'a': 1, 'b': ),")])
+  defer { server.stop() }
+  let settings = Settings(
+    whisper: "", model: "", ollama: server.address, codingModel: "fixture", nvim: "", socket: "",
+    useContext: true)
+  let reply = try await Models.code(
+    instruction: "replace the entry", settings: settings, context: context, selectedText: "",
+    placement: placement)
+  #expect(reply.code == fragment)
+  let input = try placement.input(for: reply.code)
+  let parts = try JSONDecoder().decode([String: String].self, from: input.data)
+  #expect(parts["before"] == "label = '🐍'\ndata = {'猫': 1, ")
+  #expect(parts["after"] == "}")
+  #expect(parts["selected"] == "'猫': 1,")
+  #expect(parts["reply"] == fragment)
+  #expect(input.firstLine == 31)
+  do {
+    _ = try await Models.code(
+      instruction: "replace the entry", settings: settings, context: context, selectedText: "",
+      placement: placement)
+    Issue.record("Malformed dictionary fragment reached insertion")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 32"))
+    #expect(!error.localizedDescription.contains("猫"))
+  }
+  // Valid as a standalone statement, invalid in the selected dictionary.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("x = 2", placement: placement)
+  }
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      fragment, placement: neovimPlacement(mode: "V", line: "    data = {'a': 1}", column: 12))
+  }
+}
+
+@Test func characterwiseEditsNeverGuessWhenTheSelectionIsOutsideTheExcerpt() async {
+  for offset in [nil, -1, 0, Int.max] as [Int?] {
+    var context = selectedEntry()
+    context.selectionOffset = offset
+    let placement = PythonPlacement(neovim: context)
+    await #expect(throws: VoiceError.self) {
+      try await PythonSyntax.validate("x", placement: placement) { _ in
+        Issue.record("A missing or mismatched selection must fail before parsing")
+        return "ok"
+      }
+    }
+  }
+}
+
+@Test func characterwiseEditsIgnoreBlocksCutAtTheExcerptEdges() async throws {
+  // The excerpt starts inside one function body and ends inside another, as a bounded excerpt does.
+  let prefix = [
+    "        total += item", "    return total", "", "@cache", "def label(name):", "    if name:",
+    "        return {'name': ",
+  ].joined(separator: "\n")
+  let selected = "name"
+  let suffix = ["}", "    else:", "        return None", "", "def other():", "    while True:"]
+    .joined(separator: "\n")
+  let context = EditorContext(
+    file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 56,
+    column: 22, mode: "v", startLine: 50, code: prefix + selected + suffix, selection: selected,
+    selectionOffset: prefix.utf8.count, identifiers: [], openFiles: [])
+  let placement = PythonPlacement(neovim: context)
+  try await PythonSyntax.validate("name.title()", placement: placement)
+  do {
+    try await PythonSyntax.validate("name.title(", placement: placement)
+    Issue.record("An unmatched parenthesis in the selected statement reached insertion")
+  } catch {
+    #expect(error.localizedDescription.contains("excerpt near line 56."))
+  }
+}
+
+@Test(arguments: ["", "        partial = True\n    return partial\n"])
+func visualEditsRespectPythonLogicalLines(incomplete: String) async throws {
+  func placement(_ before: String, _ selection: String, _ after: String) -> PythonPlacement {
+    let origin = incomplete + before
+    let row = 20 + origin.filter { $0 == "\n" }.count
+    let column = origin.utf8.reversed().prefix { $0 != 10 }.count
+    return PythonPlacement(
+      neovim: EditorContext(
+        file: "report.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3,
+        row: row, column: column, mode: "v", startLine: 20, code: origin + selection + after,
+        selection: selection, selectionOffset: origin.utf8.count, identifiers: [], openFiles: []))
+  }
+  let list = placement("values = [\n", "1", ",\n2,\n]\nother = 3")
+  try await PythonSyntax.validate("7", placement: list)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("x = 1", placement: list)
+  }
+  let method = placement(
+    "def f():\n    sql = \"\"\"\nSELECT *\nFROM t\n\"\"\"\n    return sql.", "upper", "()")
+  try await PythonSyntax.validate("lower", placement: method)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("bad)", placement: method)
+  }
+  let literal = placement("message = '''\n", "hello", "\n'''\nresult = message")
+  try await PythonSyntax.validate("a note with ) and ]", placement: literal)
+}

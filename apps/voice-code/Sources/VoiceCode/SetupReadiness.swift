@@ -48,8 +48,7 @@ import VoiceCore
       try await OllamaReadiness.check(
         mode: mode, address: settings.ollama, model: settings.codingModel))
     try Task.checkCancellation()
-    let need = ContextNeed(
-      useContext: settings.useContext, neovimDestination: destination == .neovim)
+    let need = destination.contextNeed(settings)
     if need == .none {
       items.append(
         ReadinessItem(

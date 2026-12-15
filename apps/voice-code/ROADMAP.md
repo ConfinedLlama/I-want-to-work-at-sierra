@@ -24,19 +24,33 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Focused-field and clipboard checks across failed, interrupted and successful paste attempts.
 - [x] Cursor-centered Unicode excerpts, nearby Python name ranking and protection against renamed or retyped buffers.
 - [x] Preview-only answers to Python questions using the original context, with a local check for ambiguous counter updates.
+- [x] Device-enforced recording deadline and elapsed-time display with the active destination.
+- [x] Installed model chooser, Homebrew tool discovery and cancellable import through the app model.
+- [x] Neovim process identity checks and improved class versus method scope hints.
+- [x] Syntax checks without executing generated Python, plus editable preview retries.
+- [x] Explicit local integer updates, consistent model input and clarification for missing edit targets.
+- [x] Fixed accessibility announcements after recording without reading dictated text aloud.
+- [x] Check indentation at the Neovim cursor and validate characterwise replacements in a copy of the captured code.
+- [x] Detect unexpected stops during recording and discard partial clips before transcription.
+- [x] Suppress clicks across audio windows and skip long zero-valued prefixes in Whisper.
+- [x] Recheck paste targets and detect clipboard changes made without an ownership change.
+- [x] Switch between explicitly checked Neovim sockets and refresh the selected file.
+- [x] Keep Python identifiers intact across custom word settings, continuations and split speech segments.
+- [x] Preserve the original syntax placement for preview-only answers to Python questions.
+- [x] Load the packaged Neovim and Python scripts independently of SwiftPM's build layout.
 
 ## Next priorities
 
 1. Verify physical keyboard shortcuts, live microphone capture, and actual cross-app paste after the user grants macOS permissions.
    Synthetic shortcut attempts did not demonstrate activation, so this remains unverified.
    Check both recording gestures and the three modifier pairs in a disposable text field.
-2. Recheck picker completion and audio import cancellation, and improve executable and model discovery.
+2. Check native picker completion, keyboard navigation, VoiceOver output and a physical input disconnect.
 3. Measure end-to-end latency and evaluate keeping Whisper warm against memory use and cancellation cost.
 4. Broaden recognition tests to real speakers, quiet speech, room noise and different languages with consent.
-5. Select among multiple Neovim sessions and show exactly which session supplies context and receives insertion.
+5. Verify switching sessions during interactive use with two open projects, including identical file names and a restarted editor.
 6. Evaluate editor symbols or syntax trees for Python bindings that the indentation heuristic misses.
-7. Validate Python syntax without executing generated code and provide an actionable recovery path for invalid output.
-8. Add accessible status announcements, keyboard navigation checks and recoverable permission or device errors.
+7. Handle incomplete Python excerpts, mid-expression insertions and different destination interpreter versions.
+8. Test longer Python requests and follow-ups for unwarranted guesses or unnecessary questions.
 
 ## Evidence and boundaries
 
@@ -67,5 +81,45 @@ Local checks passed with 95 Swift tests, 124 headless Neovim checks and 328 Type
 The shortcut, recorder and focus tests use simulated events or devices, and the clipboard tests use private pasteboards.
 Offscreen renders covered the clarification and shortcut controls.
 These checks leave live microphone, physical shortcut and cross-app paste behavior unverified.
+
+On December 14, 2026, a replacement Neovim process accepted an old edit on a reused socket before the session guard was added.
+Two real headless processes now verify rejection followed by a successful fresh edit.
+Disposable Neovim buffers also verified exact dictionary replacements, line 150 diagnostics and a method edit following a multiline string.
+A proposed assignment inside a list was rejected and left the buffer unchanged.
+A combined Swift run also exposed a command that waited indefinitely after the parser had exited.
+The process wrapper now uses the observed exit status without waiting again.
+
+An app-model test cancelled an actual Whisper import after conversion, verified temporary audio removal and successfully reimported the same synthetic recording.
+In a separate run with a disposable Neovim session, “increment the user count by two” produced the preview `user_count += 2` in 1.29 seconds from import.
+This single measurement includes conversion, context capture, transcription and local syntax validation.
+It excludes microphone capture, model-based Python generation and paste.
+In two runs of four new function or script requests with and without Neovim context, Qwen 2.5 Coder 7B returned parseable code in all 16 cases.
+Some responses included extra examples.
+No generated code was run.
+
+Offscreen renders covered the recording overlay, retry card and model picker controls.
+The audio chooser completion was simulated and microphone, physical hotkeys, audible VoiceOver feedback and cross-app paste remain unverified.
+
+On December 15, 2026, a click spanning two analysis windows and 30 seconds of leading digital silence each prompted an unwanted “Thank you” from local Whisper.
+In synthetic import tests after the change, the click was rejected and the spoken instruction after silence was preserved.
+A command split by a pause produced the preview `user_count += 2` using local Whisper and an isolated Neovim buffer without contacting Ollama.
+The buffer was unchanged.
+
+Two headless Neovim sessions verified switching, refreshing the file and refusing a closed socket.
+An answer to a clarification accepted an indented two-line replacement in a disposable function.
+Private pasteboards reproduced clipboard changes without an ownership change.
+Simulated input loss reproduced a recording that stayed in Listening and a premature shortcut release that could submit partial audio.
+The hardware, native picker, VoiceOver and cross-app checks above still need hands-on verification.
+
+The macOS job with Swift 6.1.2 crashed compiling the original inline accessibility callback.
+Moving model creation to a factory let the job start all Swift tests.
+The first group of Python processes then exceeded several test deadlines on that runner.
+Checking the parser on valid and malformed inputs before the suite did not resolve the timeouts on a second runner.
+In a local instrumented run, 18 of 56 Python invocations overlapped at peak.
+Running Swift tests one at a time reduced that peak to one and kept all 56 invocations.
+The check script now uses this schedule while preserving explicit concurrency inside tests and all cancellation and timeout deadlines.
+On the next macOS runner all 143 Swift tests and 154 Neovim checks passed, exposing a separate failure when packaging the flat SwiftPM bundle.
+A disposable app containing the native SwiftPM resource accessor read the build directory even though the app included the scripts.
+Packaged builds now read both scripts directly from the app and report a missing file without trying the build directory.
 
 Read the current code and rerun relevant checks before relying on these dated results.

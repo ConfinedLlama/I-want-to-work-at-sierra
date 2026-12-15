@@ -1,0 +1,123 @@
+import Foundation
+import VoiceCore
+
+/// Where Neovim will paste a reply, so the copy is checked as it will appear in the buffer.
+struct PythonPlacement: Sendable, Equatable {
+  private var indent = ""
+  private var fragment: EditorContext?
+
+  static let standalone = PythonPlacement()
+
+  init() {}
+
+  init(neovim context: EditorContext) {
+    // A characterwise selection replaces part of a line, which cannot parse on its own.
+    if context.mode == "v" {
+      fragment = context
+      return
+    }
+    guard context.mode == "i" || context.mode == "n" else { return }
+    let lines = context.code.split(separator: "\n", omittingEmptySubsequences: false)
+    let index = context.row - context.startLine
+    guard lines.indices.contains(index), context.column >= 0 else { return }
+    // Insert mode pastes at the cursor and Normal mode pastes after the cursor character.
+    let width = context.column + (context.mode == "n" ? 1 : 0)
+    let before = lines[index].utf8.prefix(width)
+    guard before.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) else { return }
+    indent = String(decoding: before, as: UTF8.self)
+  }
+
+  /// Keep the original and proposed text separate so the checker can identify
+  /// incomplete excerpt edges without mistaking a new syntax error for one.
+  func input(for reply: String) throws -> (data: Data, firstLine: Int) {
+    guard let fragment else { return (Data((indent + reply).utf8), 1) }
+    let copy = Data(fragment.code.utf8)
+    guard let start = fragment.selectionOffset, copy.indices.contains(start),
+      !fragment.selection.isEmpty, copy[start...].starts(with: fragment.selection.utf8)
+    else {
+      throw VoiceError.message(
+        "Cannot locate the selection in the Neovim excerpt. Select complete lines and retry. Nothing was inserted."
+      )
+    }
+    let end = start + fragment.selection.utf8.count
+    let data = try JSONEncoder().encode([
+      "before": String(decoding: copy[..<start], as: UTF8.self),
+      "selected": fragment.selection,
+      "after": String(decoding: copy[end...], as: UTF8.self),
+      "reply": reply,
+    ])
+    return (data, fragment.startLine)
+  }
+
+  var checksExcerpt: Bool { fragment != nil }
+}
+
+enum PythonSyntax {
+  private static func parse(_ file: URL) async throws -> String {
+    let checker = try VoiceScript.python.url()
+    // Isolated mode excludes the working directory, user packages and PYTHON* variables.
+    // Skip site initialization too, so the check never runs installed startup hooks.
+    return try await ShellFreeProcess.run(
+      executable: "/usr/bin/python3",
+      arguments: ["-I", "-S", "-B", checker.path, file.path], timeout: 10)
+  }
+
+  static func validate(
+    _ code: String, placement: PythonPlacement = .standalone,
+    using parser: @Sendable (URL) async throws -> String = parse
+  ) async throws {
+    try Task.checkCancellation()
+    guard code.utf8.count <= 256 * 1024 else {
+      throw VoiceError.message(
+        "The Python reply is too large to check. Request a shorter block and retry. Nothing was inserted."
+      )
+    }
+    let (copy, firstLine) = try placement.input(for: code)
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: directory) }
+    let source = directory.appendingPathComponent(placement.checksExcerpt ? "edit.json" : "snippet")
+    guard
+      files.createFile(
+        atPath: source.path, contents: copy,
+        attributes: [.posixPermissions: 0o600])
+    else {
+      throw VoiceError.message(
+        "Cannot prepare the Python syntax check. Check your free disk space and retry. Nothing was inserted."
+      )
+    }
+
+    let unavailable = VoiceError.message(
+      "Cannot run the Python syntax check. Check the Xcode Command Line Tools installation and retry. Nothing was inserted."
+    )
+    let result: String
+    do {
+      result = try await parser(source).trimmingCharacters(in: .whitespacesAndNewlines)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      try Task.checkCancellation()
+      throw unavailable
+    }
+    try Task.checkCancellation()
+    guard result != "ok" else { return }
+    let location: String
+    if let line = Int(result), line > 0 {
+      location = " near line \(firstLine + line - 1)"
+    } else if result == "invalid" {
+      location = ""
+    } else {
+      throw unavailable
+    }
+    if placement.checksExcerpt {
+      throw VoiceError.message(
+        "Python syntax check failed in the Neovim excerpt\(location). The excerpt may be incomplete. Select complete lines and retry. Nothing was inserted."
+      )
+    }
+    throw VoiceError.message(
+      "Python syntax check failed\(location). Request a complete block compatible with /usr/bin/python3 and retry. Nothing was inserted."
+    )
+  }
+}

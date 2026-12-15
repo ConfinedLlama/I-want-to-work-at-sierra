@@ -1,0 +1,192 @@
+import Foundation
+import Testing
+
+@testable import VoiceCode
+@testable import VoiceCore
+
+@MainActor private func withEditor<T>(
+  settings: Settings, file: URL, perform: @MainActor () async throws -> T
+) async throws -> T {
+  // The receipt ensures the server is listening and the same file has finished loading.
+  let receipt = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: settings.neovimPath)
+  process.arguments = [
+    "--headless", "-u", "NONE", "-i", "NONE", "-n", "--listen", settings.socketPath, file.path,
+    "+set filetype=python", "+call writefile(['ready'], '\(receipt.path)')",
+  ]
+  process.standardInput = FileHandle.nullDevice
+  process.standardError = FileHandle.nullDevice
+  try process.run()
+  defer {
+    if process.isRunning { process.terminate() }
+    process.waitUntilExit()
+  }
+  let deadline = ContinuousClock.now + .seconds(8)
+  while !FileManager.default.fileExists(atPath: receipt.path) {
+    try #require(process.isRunning && ContinuousClock.now < deadline, "Neovim failed to start")
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  return try await perform()
+}
+
+@MainActor @Test func replacingNeovimAtTheSameSocketCannotReceiveAPendingEdit() async throws {
+  // Keep the Unix socket path under the macOS path limit.
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+
+  let file = folder.appendingPathComponent("report.py")
+  try "\ncount = 4\n".write(to: file, atomically: true, encoding: .utf8)
+  let executable = try #require(
+    ["/opt/homebrew/bin/nvim", "/usr/local/bin/nvim"].first {
+      FileManager.default.isExecutableFile(atPath: $0)
+    })
+  let settings = Settings(
+    whisper: "", model: "", ollama: "", codingModel: "", nvim: executable,
+    socket: folder.appendingPathComponent("voice.sock").path, useContext: true)
+  let previous = try await withEditor(settings: settings, file: file) {
+    try await Neovim.capture(settings: settings)
+  }
+  try await withEditor(settings: settings, file: file) {
+    let current = try await Neovim.capture(settings: settings)
+    #expect(current.file == previous.file)
+    #expect(current.buffer == previous.buffer && current.window == previous.window)
+    #expect(current.changedtick == previous.changedtick)
+    #expect(current.code == previous.code)
+    #expect(current.sessionID != nil && current.sessionID != previous.sessionID)
+    do {
+      try await Neovim.insert("stale", context: previous, settings: settings)
+      Issue.record("An edit reached a replacement Neovim session")
+    } catch {
+      #expect(error.localizedDescription.contains("Neovim changed"))
+    }
+    let unchanged = try await Neovim.capture(settings: settings)
+    try #require(unchanged == current)
+    try await Neovim.insert("# fresh", context: current, settings: settings)
+    let updated = try await Neovim.capture(settings: settings)
+    #expect(updated.code == "# fresh\ncount = 4")
+  }
+}
+
+@MainActor private func waitForConnection(_ model: AppModel) async throws {
+  let deadline = ContinuousClock.now + .seconds(10)
+  while model.busy && ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(!model.busy)
+}
+
+@MainActor @Test func editedConnectionCannotAdvertiseThePreviousBuffer() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("previous.py")
+  try "previous = 4\n".write(to: file, atomically: true, encoding: .utf8)
+  let model = AppModel(captureTarget: { nil })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.settings.socket = folder.appendingPathComponent("first.sock").path
+  try await withEditor(settings: model.settings, file: file) {
+    model.checkContext()
+    try await waitForConnection(model)
+    try #require(model.context?.file.hasSuffix("previous.py") == true)
+    model.settings.codingModel = "another-model"
+    #expect(model.context != nil)
+    let old = model.settings.socket
+    model.settings.socket = folder.appendingPathComponent("other.sock").path
+    #expect(model.context == nil)
+    #expect(!model.message.contains("previous.py"))
+    model.settings.socket = old
+    model.checkContext()
+    model.settings.nvim = ""
+    try await waitForConnection(model)
+    #expect(model.context == nil)
+    #expect(model.isError)
+  }
+}
+
+@MainActor @Test func switchingCheckedSessionsReadsFreshFilesAndNeverFallsBack() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let model = AppModel(captureTarget: { nil })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.destination = .neovim
+  let first = folder.appendingPathComponent("first.sock").path
+  let second = folder.appendingPathComponent("second.sock").path
+  let a = folder.appendingPathComponent("a.py")
+  let b = folder.appendingPathComponent("b.py")
+  try "first_count = 1\n".write(to: a, atomically: true, encoding: .utf8)
+  try "second_count = 2\n".write(to: b, atomically: true, encoding: .utf8)
+  model.settings.socket = first
+  let firstSettings = model.settings
+  try await withEditor(settings: firstSettings, file: a) {
+    model.checkContext()
+    try await waitForConnection(model)
+    let original = try #require(model.context)
+    #expect(original.snapshotSummary == "Last capture · Line 1 · 1 identifier · 1 open file")
+    model.settings.socket = second
+    try await withEditor(settings: model.settings, file: b) {
+      model.checkContext()
+      model.switchSession(to: first)
+      try await waitForConnection(model)
+      #expect(model.context?.file.hasSuffix("b.py") == true)
+      #expect(model.checkedSockets == [second, first])
+      try await Neovim.insert("# changed", context: original, settings: firstSettings)
+      model.switchSession(to: first)
+      try await waitForConnection(model)
+      #expect(model.context?.file.hasSuffix("a.py") == true)
+      #expect(model.context?.code.contains("changed") == true)
+      #expect(model.checkedSockets == [first, second])
+      model.switchSession(to: "unknown")
+      #expect(model.settings.socket == first)
+    }
+    model.switchSession(to: second)
+    try await waitForConnection(model)
+    #expect(model.isError)
+    #expect(model.statusTitle == "Check Neovim")
+    #expect(!model.message.contains("E247"))
+    #expect(model.message.contains("session"))
+    #expect(model.settings.socket == second)
+    #expect(model.context == nil)
+    model.settings.useContext = false
+    #expect(model.isError)
+    model.destination = .focusedApp
+    #expect(!model.isError)
+    #expect(model.statusTitle == "Ready")
+    #expect(!model.message.contains("E247"))
+    model.destination = .neovim
+    model.checkContext()
+    try await waitForConnection(model)
+    #expect(model.connectionFailed)
+    model.settings.useContext = true
+    model.destination = .focusedApp
+    #expect(model.isError)
+    model.settings.useContext = false
+    #expect(!model.isError)
+    model.switchSession(to: first)
+    try await waitForConnection(model)
+    #expect(model.context?.file.hasSuffix("a.py") == true)
+  }
+}
+
+@MainActor @Test func enablingHintsDoesNotPersistATemporarySession() throws {
+  let suite = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  defaults.set("original.sock", forKey: "socket")
+  var settings = Settings.load(defaults: defaults)
+  settings.socket = "temporary.sock"
+  settings.useContext = true
+  settings.saveContextPreference(in: defaults)
+  let restored = Settings.load(defaults: defaults)
+  #expect(restored.useContext)
+  #expect(restored.socket == "original.sock")
+  #expect(Destination.focusedApp.contextNeed(restored) == .optional)
+  settings.useContext = false
+  #expect(Destination.neovim.contextNeed(settings) == .required)
+  #expect(Destination.focusedApp.contextNeed(settings) == .none)
+}

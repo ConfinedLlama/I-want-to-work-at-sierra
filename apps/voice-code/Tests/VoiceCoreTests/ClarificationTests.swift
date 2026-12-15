@@ -5,11 +5,11 @@ import Testing
 @testable import VoiceCore
 
 private let firstQuestion =
-  #"{"message":{"content":"{\"code\":\"\",\"clarification\":\"Which count?\"}"}}"#
+  #"{"message":{"content":"{\"code\":\"\",\"question\":\"Which count?\"}"}}"#
 private let secondQuestion =
-  #"{"message":{"content":"{\"code\":\"\",\"clarification\":\"By how much?\"}"}}"#
+  #"{"message":{"content":"{\"code\":\"\",\"question\":\"By how much?\"}"}}"#
 private let completed =
-  #"{"message":{"content":"{\"code\":\"user_count += 2\",\"clarification\":\"\"}"}}"#
+  #"{"message":{"content":"{\"code\":\"user_count += 2\",\"question\":\"\"}"}}"#
 
 private struct SentInstruction: Decodable {
   let instruction: String
@@ -110,6 +110,29 @@ private struct SentInstruction: Decodable {
   let sent = try SentInstruction.last(in: server)
   #expect(sent.editorContext == context)
   #expect(sent.selectedText == "Selected in target")
+}
+
+@MainActor @Test func answersCheckIndentationOnlyForTheOriginalNeovimDestination() async throws {
+  let code = #"{"message":{"content":"{\"code\":\"x = 1\\n    y = 2\",\"question\":\"\"}"}}"#
+  let server = try await ReadinessHTTPFixture.start(body: code, nextBodies: [code])
+  defer { server.stop() }
+  var settings = Settings.load()
+  settings.ollama = server.address
+  let context = EditorContext(
+    file: "report.py", filetype: "python", buffer: 1, window: 2, changedtick: 3, row: 2,
+    column: 4, mode: "i", startLine: 1, code: "def f():\n    ", selection: "",
+    identifiers: ["f"], openFiles: [])
+  var question = PythonQuestion(
+    instruction: "set two variables", settings: settings, context: context, selectedText: "",
+    question: "Which names?")
+  var editor = question
+  editor.placement = PythonPlacement(neovim: context)
+  let reply = try await editor.respond("x and y")
+  #expect(reply.code == "x = 1\n    y = 2")
+  // A chat can use the same editor hints without inheriting the editor's indentation.
+  await #expect(throws: VoiceError.self) {
+    _ = try await question.respond("x and y")
+  }
 }
 
 @MainActor @Test func cancelledOrFailedAnswersCanBeRetriedWithoutDuplicatingHistory() async throws {

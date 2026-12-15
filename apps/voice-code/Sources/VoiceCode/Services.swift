@@ -17,20 +17,16 @@ struct Settings: Sendable {
   var neovimPath: String { ConfiguredPath.resolve(nvim) }
   var socketPath: String { ConfiguredPath.resolve(socket) }
 
-  @MainActor static func load() -> Settings {
-    let defaults = UserDefaults.standard
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
-    let existingModel =
-      home
-      + "/Library/Application Support/ru.starmel.OpenSuperWhisper/whisper-models/ggml-large-v3-turbo.bin"
-    let fallback = home + "/Library/Application Support/VoiceCode/ggml-base.en.bin"
+  @MainActor static func load(
+    defaults: UserDefaults = .standard, installation: LocalInstallation = LocalInstallation()
+  ) -> Settings {
+    let home = installation.home.path
     return Settings(
-      whisper: defaults.string(forKey: "whisper") ?? "/opt/homebrew/bin/whisper-cli",
-      model: defaults.string(forKey: "model")
-        ?? (FileManager.default.fileExists(atPath: existingModel) ? existingModel : fallback),
+      whisper: defaults.string(forKey: "whisper") ?? installation.executable("whisper-cli"),
+      model: defaults.string(forKey: "model") ?? installation.defaultModelPath,
       ollama: defaults.string(forKey: "ollama") ?? "http://127.0.0.1:11434",
       codingModel: defaults.string(forKey: "codingModel") ?? "qwen2.5-coder:7b",
-      nvim: defaults.string(forKey: "nvim") ?? "/opt/homebrew/bin/nvim",
+      nvim: defaults.string(forKey: "nvim") ?? installation.executable("nvim"),
       socket: defaults.string(forKey: "socket") ?? home + "/.cache/nvim/voicecode.sock",
       useContext: defaults.bool(forKey: "useContext")
     )
@@ -44,6 +40,10 @@ struct Settings: Sendable {
     ] {
       defaults.set(value, forKey: key)
     }
+    saveContextPreference(in: defaults)
+  }
+
+  @MainActor func saveContextPreference(in defaults: UserDefaults = .standard) {
     defaults.set(useContext, forKey: "useContext")
   }
 }
@@ -62,12 +62,13 @@ enum Models {
         "Choose a whisper.cpp .bin model in Settings. See the setup guide for the download command."
       )
     }
-    return try await SpeechInput.transcribe(audio: audio) {
+    return try await SpeechInput.transcribe(audio: audio) { offset in
       let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
       defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
       var args = [
         "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
       ]
+      if offset > 0 { args += ["-ot", String(offset)] }
       if let context, let prompt = SpeechInput.whisperPrompt(identifiers: context.identifiers) {
         args += ["--prompt", prompt]
       }
@@ -79,14 +80,21 @@ enum Models {
 
   static func code(
     instruction: String, settings: Settings, context: EditorContext?, selectedText: String,
-    clarifications: [ClarificationTurn] = []
+    clarifications: [ClarificationTurn] = [], placement: PythonPlacement = .standalone
   ) async throws -> CodeReply {
     try Task.checkCancellation()
-    if clarifications.isEmpty,
-      let question = CodeReply.variableQuestion(
+    if clarifications.isEmpty {
+      if let question = CodeReply.variableQuestion(
         instruction: instruction, context: context, selectedText: selectedText)
-    {
-      return question
+      {
+        return question
+      }
+      if let update = CodeReply.counterUpdate(
+        instruction: instruction, context: context, selectedText: selectedText)
+      {
+        try await PythonSyntax.validate(update.code, placement: placement)
+        return update
+      }
     }
     var request = URLRequest(url: try LocalEndpoint.chatURL(settings.ollama))
     request.httpMethod = "POST"
@@ -95,19 +103,22 @@ enum Models {
     let user = try CodingPrompt.user(
       instruction: instruction, context: context, selectedText: selectedText,
       clarifications: clarifications)
-    request.httpBody = try JSONSerialization.data(withJSONObject: [
-      "model": settings.codingModel,
-      "stream": false,
-      "messages": [
-        ["role": "system", "content": CodingPrompt.system], ["role": "user", "content": user],
-      ],
-      "format": [
-        "type": "object",
-        "properties": ["code": ["type": "string"], "clarification": ["type": "string"]],
-        "required": ["code", "clarification"], "additionalProperties": false,
-      ],
-      "options": ["temperature": 0, "num_ctx": 16384],
-    ])
+    // Keep the structured response code-first. With a question-first schema the
+    // local model often asks for examples instead of writing a requested function.
+    request.httpBody = try JSONSerialization.data(
+      withJSONObject: [
+        "model": settings.codingModel,
+        "stream": false,
+        "messages": [
+          ["role": "system", "content": CodingPrompt.system], ["role": "user", "content": user],
+        ],
+        "format": [
+          "type": "object",
+          "properties": ["code": ["type": "string"], "question": ["type": "string"]],
+          "required": ["code", "question"], "additionalProperties": false,
+        ],
+        "options": ["temperature": 0, "num_ctx": 16384],
+      ], options: [.sortedKeys])
     let session = LocalEndpoint.session(timeout: 190)
     defer { session.invalidateAndCancel() }
     let (data, response): (Data, URLResponse)
@@ -128,27 +139,41 @@ enum Models {
       let message: Message
     }
     let responseBody = try JSONDecoder().decode(Response.self, from: data)
-    return try CodeReply.parse(Data(responseBody.message.content.utf8))
+    let reply = try CodeReply.parse(Data(responseBody.message.content.utf8))
+    if !reply.code.isEmpty {
+      try await PythonSyntax.validate(reply.code, placement: placement)
+    }
+    return reply
+  }
+}
+
+struct NeovimConnectionFailure: LocalizedError {
+  var errorDescription: String? {
+    "Cannot reach the selected Neovim session. Restart it, switch sessions, or check the socket in Setup."
   }
 }
 
 enum Neovim {
-  static var bridge: URL { Bundle.module.url(forResource: "neovim", withExtension: "lua")! }
-
   private static func evaluate(_ lua: String, settings: Settings) async throws -> String {
     let expression = LuaExpression.vim(lua)
-    return try await ShellFreeProcess.run(
-      executable: settings.neovimPath,
-      arguments: ["--server", settings.socketPath, "--remote-expr", expression], timeout: 5)
+    do {
+      return try await ShellFreeProcess.run(
+        executable: settings.neovimPath,
+        arguments: ["--server", settings.socketPath, "--remote-expr", expression], timeout: 5)
+    } catch VoiceError.message(let detail) where detail.contains("E247:") {
+      throw NeovimConnectionFailure()
+    }
   }
 
   static func capture(settings: Settings) async throws -> EditorContext {
+    let bridge = try VoiceScript.neovim.url()
     let lua = "dofile(\(LuaExpression.string(bridge.path))).capture()"
     let result = try await evaluate(lua, settings: settings)
     return try JSONDecoder().decode(EditorContext.self, from: Data(result.utf8))
   }
 
   static func insert(_ text: String, context: EditorContext, settings: Settings) async throws {
+    let bridge = try VoiceScript.neovim.url()
     struct Payload: Encodable {
       let text: String
       let context: EditorContext
@@ -167,13 +192,29 @@ enum Neovim {
 }
 
 @MainActor protocol RecordingDevice {
+  var isRecording: Bool { get }
+  var reachedLimit: Bool { get }
   var level: Float { get }
-  func start() async throws
+  func start(limit: TimeInterval) async throws
   func stop() throws -> URL
   func cleanup()
 }
 
 @MainActor final class Recorder: RecordingDevice {
+  private var limit: TimeInterval = 0
+  var isRecording: Bool { recorder?.isRecording == true }
+  var reachedLimit: Bool {
+    // A device deadline can fire before the next UI tick. Check the recorded
+    // duration so an interruption during a stalled UI cannot pass as a timeout.
+    guard let recorder, let file = try? AVAudioFile(forReading: recorder.url) else { return false }
+    return Self.isComplete(frames: file.length, rate: file.fileFormat.sampleRate, limit: limit)
+  }
+
+  static func isComplete(frames: AVAudioFramePosition, rate: Double, limit: TimeInterval) -> Bool {
+    // Allow one meter interval for hardware buffer rounding at the deadline.
+    rate > 0 && limit > 0 && frames > 0 && Double(frames) / rate >= limit - 0.1
+  }
+
   private var recorder: AVAudioRecorder?
   private var folder: URL?
   var level: Float {
@@ -181,7 +222,7 @@ enum Neovim {
     return max(0, min(1, ((recorder?.averagePower(forChannel: 0) ?? -60) + 60) / 60))
   }
 
-  func start() async throws {
+  func start(limit: TimeInterval) async throws {
     try Task.checkCancellation()
     let allowed: Bool = try await CancellableCallback.wait { callback in
       AVCaptureDevice.requestAccess(for: .audio, completionHandler: callback)
@@ -205,10 +246,12 @@ enum Neovim {
         AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
       ])
     recorder.isMeteringEnabled = true
-    guard recorder.record() else {
+    // Stop at the audio device even if a modal or stalled UI delays the meter.
+    guard recorder.record(forDuration: limit) else {
       throw VoiceError.message("The microphone could not start recording.")
     }
     self.recorder = recorder
+    self.limit = limit
   }
 
   func stop() throws -> URL {

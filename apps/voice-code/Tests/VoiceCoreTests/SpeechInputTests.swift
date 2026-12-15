@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 
+@testable import VoiceCode
 @testable import VoiceCore
 
 @Test func whisperHintsUseSpokenWordsInEditorPriorityOrder() throws {
@@ -45,7 +46,7 @@ private func recording(_ samples: [Int16]) throws -> URL {
 }
 
 private enum SilentFixture: CaseIterable {
-  case empty, digitalSilence, nearSilence, offset, click
+  case empty, digitalSilence, nearSilence, offset, click, boundaryClick
 
   var samples: [Int16] {
     switch self {
@@ -54,6 +55,9 @@ private enum SilentFixture: CaseIterable {
     case .nearSilence: (0..<32000).map { $0.isMultiple(of: 2) ? 2 : -2 }
     case .offset: Array(repeating: 200, count: 32000)
     case .click: Array(repeating: 0, count: 16000) + [32000] + Array(repeating: 0, count: 15999)
+    case .boundaryClick:
+      // A bipolar impulse lands on both sides of the one-second boundary.
+      Array(repeating: 0, count: 15999) + [32000, -32000] + Array(repeating: 0, count: 15999)
     }
   }
 }
@@ -63,7 +67,7 @@ private func silentInputDoesNotLaunchWhisper(_ fixture: SilentFixture) async thr
   let url = try recording(fixture.samples)
   defer { try? FileManager.default.removeItem(at: url) }
   do {
-    _ = try await SpeechInput.transcribe(audio: url) {
+    _ = try await SpeechInput.transcribe(audio: url) { _ in
       Issue.record("Silent audio must be rejected before running Whisper")
       return "Thank you."
     }
@@ -78,7 +82,7 @@ private func silentInputDoesNotLaunchWhisper(_ fixture: SilentFixture) async thr
   let signal: [Int16] = (0..<2400).map { Int16(100 * sin(Double($0) * 0.1)) }
   let url = try recording(Array(repeating: 0, count: 160015) + signal)
   defer { try? FileManager.default.removeItem(at: url) }
-  let text = try await SpeechInput.transcribe(audio: url) { "  Thank you.\n" }
+  let text = try await SpeechInput.transcribe(audio: url) { _ in "  Thank you.\n" }
   #expect(text == "Thank you.")
 }
 
@@ -87,17 +91,58 @@ func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async th
   let url = try recording((0..<16000).map { $0.isMultiple(of: 2) ? 1000 : -1000 })
   defer { try? FileManager.default.removeItem(at: url) }
   await #expect(throws: VoiceError.self) {
-    try await SpeechInput.transcribe(audio: url) { transcript }
+    try await SpeechInput.transcribe(audio: url) { _ in transcript }
   }
 }
 
 @Test func cancelledSpeechInputNeverOpensAudioOrRunsWhisper() async {
   let work = Task {
     withUnsafeCurrentTask { $0?.cancel() }
-    return try await SpeechInput.transcribe(audio: URL(filePath: "/missing.wav")) {
+    return try await SpeechInput.transcribe(audio: URL(filePath: "/missing.wav")) { _ in
       Issue.record("A cancelled input must not run Whisper")
       return "late transcript"
     }
   }
   await #expect(throws: CancellationError.self) { try await work.value }
+}
+
+@Test func whisperSkipsOnlyDigitalSilenceBeforeTheFirstSound() async throws {
+  let files = FileManager.default
+  let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try files.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? files.removeItem(at: directory) }
+  let executable = directory.appendingPathComponent("stand-in whisper")
+  // Echo the actual CLI start offset. No model download or microphone is needed.
+  try """
+  #!/bin/sh
+  set -eu
+  offset=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -ot) shift; offset=$1 ;;
+      -of) shift; output=$1 ;;
+    esac
+    shift
+  done
+  printf '%s' "$offset" > "$output.txt"
+  """.write(to: executable, atomically: true, encoding: .utf8)
+  try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+  let settings = Settings(
+    whisper: executable.path, model: executable.path, ollama: "", codingModel: "",
+    nvim: "", socket: "", useContext: false)
+  let signal: [Int16] = (0..<2400).map { Int16(100 * sin(Double($0) * 0.1)) }
+  func start(_ lead: [Int16]) async throws -> String {
+    let url = try recording(lead + signal)
+    defer { try? files.removeItem(at: url) }
+    return try await Models.transcribe(audio: url, settings: settings, context: nil)
+  }
+  // A thirty-second pause should leave one second of pre-roll.
+  var leading = Array(repeating: Int16(0), count: 30 * 16000)
+  #expect(try await start(leading) == "29000")
+  // Even a single low-amplitude sample must stop trimming, independent of
+  // whether it would qualify as speech on its own.
+  leading[500] = 1
+  #expect(try await start(leading) == "0")
+  #expect(try await start(Array(repeating: 0, count: 8000)) == "0")
 }

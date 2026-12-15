@@ -141,3 +141,48 @@ private final class UnavailableFormat: NSObject, NSPasteboardItemDataProvider {
   #expect(sent)
   try checkOriginal(on: board)
 }
+
+@Test @MainActor func inPlaceTextEditDuringPasteSurvivesRestoration() async throws {
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try writeOriginal(to: board)
+  try await PasteboardDelivery.paste("draft", on: board) {
+    try #require(board.setString("new text", forType: .string))
+  }
+  #expect(board.string(forType: .string) == "new text")
+}
+
+@Test @MainActor func addedFormatSurvivesAnInterruptedPasteWithoutAnOwnershipChange() async throws {
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try writeOriginal(to: board)
+  do {
+    try await PasteboardDelivery.paste("draft", on: board) {
+      try #require(board.setData(Data([42]), forType: richType))
+      throw ShortcutUnavailable()
+    }
+    Issue.record("Expected the shortcut failure")
+  } catch is ShortcutUnavailable {}
+  #expect(board.string(forType: .string) == "draft")
+  #expect(board.data(forType: richType) == Data([42]))
+}
+
+@Test @MainActor func aClipboardEditDuringValidationBlocksDeliveryEvenWithTheSameOwner()
+  async throws
+{
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try #require(board.setString("original", forType: .string))
+  do {
+    try await PasteboardDelivery.paste(
+      "draft", on: board,
+      validate: {
+        try #require(board.setString("new text", forType: .string))
+      },
+      send: { Issue.record("Clipboard changed during validation") })
+    Issue.record("Expected a changed-clipboard error")
+  } catch let error as VoiceError {
+    #expect(error.localizedDescription.contains("clipboard"))
+  }
+  #expect(board.string(forType: .string) == "new text")
+}

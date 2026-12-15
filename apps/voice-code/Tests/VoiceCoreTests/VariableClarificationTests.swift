@@ -6,18 +6,93 @@ import Testing
 
 private func counters(
   _ names: [String] = ["order_count", "user_count"], selection: String = "",
-  language: String = "python"
+  language: String = "python", excerpt: String = "user_count = 9\norder_count = 3\n"
 ) -> EditorContext {
   EditorContext(
     file: "report.py", filetype: language, buffer: 1, window: 2, changedtick: 3, row: 3,
     column: 0, mode: selection.isEmpty ? "n" : "v", startLine: 1,
-    code: "user_count = 9\norder_count = 3\n", selection: selection, identifiers: names,
+    code: excerpt, selection: selection, identifiers: names,
     openFiles: ["report.py"])
+}
+
+@MainActor @Test func exactSpokenCounterUpdateCannotBeOverriddenByAnUnnecessaryQuestion()
+  async throws
+{
+  let server = try await ReadinessHTTPFixture.start(
+    body: #"{"message":{"content":"{\"code\":\"\",\"question\":\"Which count?\"}"}}"#)
+  defer { server.stop() }
+  var settings = Settings.load()
+  settings.ollama = server.address
+  for (instruction, expected) in [
+    ("Increment the user count by 2.", "user_count += 2"),
+    ("Increment the user count\nby 2", "user_count += 2"),
+    ("Please\tdecrease the order\r\ncount by 3.", "order_count -= 3"),
+    ("Please decrease order count by three!", "order_count -= 3"),
+    ("Decrement USER_COUNT", "user_count -= 1"),
+    ("increase the order count by 012", "order_count += 12"),
+  ] {
+    let output = try await Models.code(
+      instruction: instruction, settings: settings, context: counters(), selectedText: "")
+    #expect(output.code == expected)
+    #expect(output.clarification.isEmpty)
+  }
+  #expect(server.requests.isEmpty)
+}
+
+@Test func uncertainCounterRequestsStillNeedTheModelOrAQuestion() {
+  func answer(
+    _ command: String = "increment user count", _ context: EditorContext = counters(),
+    selected: String = ""
+  ) -> CodeReply? {
+    CodeReply.counterUpdate(instruction: command, context: context, selectedText: selected)
+  }
+  #expect(answer("increment count") == nil)
+  #expect(answer("increment user count by twenty three") == nil)
+  #expect(answer("increment user count by -2") == nil)
+  #expect(answer("increase user count") == nil)
+  #expect(answer("increment user count if positive") == nil)
+  #expect(answer("increment user count\nprint the result") == nil)
+  #expect(answer("increment user count\nby 2\ndecrement order count by 1") == nil)
+  #expect(answer("increment user count" + String(repeating: "\n", count: 256)) == nil)
+  #expect(answer("increment user count", counters(["USER_COUNT", "user_count"])) == nil)
+  #expect(answer("increment user count", counters(language: "lua")) == nil)
+  #expect(answer("increment user count", counters(selection: "user_count")) == nil)
+  #expect(answer(selected: "user_count") == nil)
+  for excerpt in [
+    "user_count = 9\ndef run():\n", "user_count = 9\norder_count = 3\nx",
+    "user_count = '9'\norder_count = 3\n", "user_count = 0\nuser_count = payload\n",
+    "if True:\n    user_count = 1\n",
+  ] {
+    #expect(answer("increment user count", counters(excerpt: excerpt)) == nil)
+  }
+}
+
+@Test func vagueEditsWithoutASelectionOrCursorTargetAskInsteadOfGuessing() {
+  let unnamed = CodeReply.variableQuestion(
+    instruction: "Increment the count.", context: nil, selectedText: "")
+  #expect(unnamed?.clarification.isEmpty == false)
+  #expect(
+    CodeReply.variableQuestion(
+      instruction: "Increment the user_count.", context: nil, selectedText: "") == nil)
+  for request in ["Fix this.", "Increment that variable by 3.", "Rename it!"] {
+    for context in [nil, counters()] {
+      let reply = CodeReply.variableQuestion(
+        instruction: request, context: context, selectedText: "")
+      #expect(reply?.code.isEmpty == true)
+      #expect(reply?.clarification.isEmpty == false)
+    }
+    for context in [counters(selection: "order_count"), counters(excerpt: "x = 1\ny = 2\nx")] {
+      #expect(
+        CodeReply.variableQuestion(instruction: request, context: context, selectedText: "") == nil)
+    }
+    #expect(
+      CodeReply.variableQuestion(instruction: request, context: nil, selectedText: "target") == nil)
+  }
 }
 
 @MainActor @Test func ambiguousUpdateAsksBeforeCallingTheModelOrDelivering() async throws {
   let server = try await ReadinessHTTPFixture.start(
-    body: #"{"message":{"content":"{\"code\":\"order_count += 2\",\"clarification\":\"\"}"}}"#)
+    body: #"{"message":{"content":"{\"code\":\"order_count += 2\",\"question\":\"\"}"}}"#)
   defer { server.stop() }
   var settings = Settings.load()
   settings.ollama = server.address

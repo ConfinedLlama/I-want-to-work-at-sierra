@@ -8,7 +8,8 @@ let package = Package(
   targets: [
     .target(name: "VoiceCore"),
     .executableTarget(
-      name: "VoiceCode", dependencies: ["VoiceCore"], resources: [.copy("Resources/neovim.lua")]),
+      name: "VoiceCode", dependencies: ["VoiceCore"],
+      resources: [.copy("Resources/neovim.lua"), .copy("Resources/check_python.py")]),
     .testTarget(name: "VoiceCoreTests", dependencies: ["VoiceCore", "VoiceCode"]),
   ]
 )

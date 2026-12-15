@@ -64,7 +64,8 @@ public enum ShellFreeProcess {
       try await Task.sleep(for: .milliseconds(30))
     }
     try Task.checkCancellation()
-    process.waitUntilExit()
+    // Foundation already observed the exit. Waiting again can start a nested run loop
+    // on a different Swift worker and hang even though the child was reaped.
     guard process.terminationStatus == 0 else {
       let detail = (try? String(contentsOf: errors, encoding: .utf8)) ?? ""
       throw VoiceError.message(
@@ -80,8 +81,10 @@ public enum ShellFreeProcess {
       // Cleanup must complete even when the task is cancelled, so it cannot use Task.sleep.
       // This bounded wait runs only on the detached worker, never on the UI actor.
       while process.isRunning && ContinuousClock.now < deadline { usleep(10_000) }
-      if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+      if process.isRunning {
+        kill(process.processIdentifier, SIGKILL)
+        while process.isRunning { usleep(10_000) }
+      }
     }
-    process.waitUntilExit()
   }
 }

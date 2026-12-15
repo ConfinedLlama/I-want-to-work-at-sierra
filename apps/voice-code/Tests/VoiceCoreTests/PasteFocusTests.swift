@@ -106,3 +106,46 @@ private func snapshot(
     }
   }
 }
+
+@Test @MainActor func fieldBecomingSecureDuringClipboardPreparationStopsDelivery() async throws {
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try #require(board.setString("user copy", forType: .string))
+  let original = snapshot()
+  let secure = snapshot(field: password)
+  do {
+    try await PasteboardDelivery.paste(
+      "draft", on: board,
+      validate: {
+        // The app stays frontmost but the same field becomes secure during the write.
+        let prepared = board.string(forType: .string) == "draft"
+        try original.validate(prepared ? secure : original)
+      },
+      send: { Issue.record("Dispatched a shortcut to a password field") })
+    Issue.record("A late secure field must block the paste")
+  } catch let error as VoiceError {
+    #expect(error.localizedDescription == PasteRefusal.secureField.rawValue)
+  }
+  #expect(board.string(forType: .string) == "user copy")
+}
+
+@Test @MainActor func aNewCopyDuringTheFinalFocusCheckIsNeverDispatched() async throws {
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try #require(board.setString("user copy", forType: .string))
+  do {
+    try await PasteboardDelivery.paste(
+      "draft", on: board,
+      validate: {
+        if board.string(forType: .string) == "draft" {
+          board.clearContents()
+          try #require(board.setString("unrelated", forType: .string))
+        }
+      },
+      send: { Issue.record("Dispatched a shortcut after clipboard ownership changed") })
+    Issue.record("Expected a changed-clipboard error")
+  } catch let error as VoiceError {
+    #expect(error.localizedDescription.contains("clipboard"))
+  }
+  #expect(board.string(forType: .string) == "unrelated")
+}

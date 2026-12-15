@@ -22,7 +22,7 @@ import Testing
     transcript: "increment user count", mode: .python, intent: .preview,
     generate: { instruction in
       instructions.append(instruction)
-      return try CodeReply.parse(Data(#"{"code":"user_count += 1","clarification":""}"#.utf8))
+      return try CodeReply.parse(Data(#"{"code":"user_count += 1","question":""}"#.utf8))
     }, deliver: { _ in Issue.record("A preview must never deliver") })
   #expect(instructions == ["increment user count"])
   #expect(result.text == "user_count += 1")
@@ -32,7 +32,7 @@ import Testing
   let result = try await PipelineCoordinator.run(
     transcript: "increment that count", mode: .python, intent: .insert,
     generate: { _ in
-      try CodeReply.parse(Data(#"{"code":"","clarification":"Which count?"}"#.utf8))
+      try CodeReply.parse(Data(#"{"code":"","question":"Which count?"}"#.utf8))
     }, deliver: { _ in Issue.record("Clarifications must not be inserted") })
   #expect(result.text.isEmpty)
   #expect(result.clarification == "Which count?")
@@ -53,7 +53,7 @@ import Testing
       transcript: "increment count", mode: .python, intent: .insert,
       generate: { _ in
         withUnsafeCurrentTask { $0?.cancel() }
-        return try CodeReply.parse(Data(#"{"code":"count += 1","clarification":""}"#.utf8))
+        return try CodeReply.parse(Data(#"{"code":"count += 1","question":""}"#.utf8))
       }, deliver: { _ in Issue.record("Cancelled output must not deliver") })
   }
   await #expect(throws: CancellationError.self) { try await work.value }
@@ -64,7 +64,7 @@ import Testing
   let output = try await PipelineCoordinator.run(
     transcript: "increment count", mode: .python, intent: .insert,
     generate: { _ in
-      try CodeReply.parse(Data(#"{"code":"count += 1\n","clarification":" \n\t "}"#.utf8))
+      try CodeReply.parse(Data(#"{"code":"count += 1\n","question":" \n\t "}"#.utf8))
     }, deliver: { delivered.append($0) })
   #expect(output.clarification == nil)
   #expect(delivered == ["count += 1\n"])

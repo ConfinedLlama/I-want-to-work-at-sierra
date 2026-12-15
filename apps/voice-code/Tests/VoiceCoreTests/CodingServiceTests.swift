@@ -7,7 +7,7 @@ import Testing
 @Test(arguments: [307, 308])
 func generationDoesNotForwardSourceToRedirectedServices(status: Int) async throws {
   let destination = try await ReadinessHTTPFixture.start(
-    body: #"{"message":{"content":"{\"code\":\"x = 1\",\"clarification\":\"\"}"}}"#)
+    body: #"{"message":{"content":"{\"code\":\"x = 1\",\"question\":\"\"}"}}"#)
   defer { destination.stop() }
   let fixture = try await ReadinessHTTPFixture.start(
     body: "private server details", status: status,
@@ -30,7 +30,7 @@ func generationDoesNotForwardSourceToRedirectedServices(status: Int) async throw
 
 @Test func generationAcceptsDirectLocalResponse() async throws {
   let fixture = try await ReadinessHTTPFixture.start(
-    body: #"{"message":{"content":"{\"code\":\"count += 1\",\"clarification\":\"\"}"}}"#)
+    body: #"{"message":{"content":"{\"code\":\"count += 1\",\"question\":\"\"}"}}"#)
   defer { fixture.stop() }
   var settings = await Settings.load()
   settings.ollama = fixture.address

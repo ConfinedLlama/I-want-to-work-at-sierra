@@ -4,19 +4,19 @@ import Testing
 @testable import VoiceCore
 
 @Test func structuredCodePreservesWhitespace() throws {
-  let data = Data(#"{"code":"def f():\n    return 1\n","clarification":""}"#.utf8)
+  let data = Data(#"{"code":"def f():\n    return 1\n","question":""}"#.utf8)
   #expect(try CodeReply.parse(data).code == "def f():\n    return 1\n")
 }
 
 @Test func ambiguousInstructionDoesNotBecomeCode() throws {
-  let data = Data(#"{"code":"","clarification":"Do you mean user_count or retry_count?"}"#.utf8)
+  let data = Data(#"{"code":"","question":"Do you mean user_count or retry_count?"}"#.utf8)
   #expect(try CodeReply.parse(data).code.isEmpty)
 }
 
 @Test func rejectsInvalidModelResponses() {
   for json in [
-    #"{"code":"","clarification":""}"#, #"{"code":"x=1","clarification":"Which x?"}"#,
-    #"{"code":"```python\nx=1\n```","clarification":""}"#, #"{"code":"x=1"}"#,
+    #"{"code":"","question":""}"#, #"{"code":"x=1","question":"Which x?"}"#,
+    #"{"code":"```python\nx=1\n```","question":""}"#, #"{"code":"x=1"}"#,
   ] {
     #expect(throws: (any Error).self) { try CodeReply.parse(Data(json.utf8)) }
   }

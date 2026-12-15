@@ -3,6 +3,13 @@ local M = {}
 
 local max_bytes = 24000
 
+-- A replacement server can reuse the socket, buffer numbers and changedtick.
+-- Hash the private runtime directory with the PID so reuse of a PID alone cannot match.
+local function session_id()
+  local ok, directory = pcall(vim.fn.stdpath, "run")
+  return vim.fn.sha256(vim.fn.getpid() .. ":" .. (ok and directory or ""))
+end
+
 -- Only fetch whole lines, so startLine and the cursor's byte column stay exact.
 -- col(..., "$") counts UTF-8 bytes plus one for the separator between lines.
 local function excerpt(buf, row)
@@ -39,7 +46,7 @@ for word in ([[
 ]]):gmatch("%a+") do reserved[word] = true end
 
 -- This is a hinting heuristic for the bounded excerpt, not a Python parser.
--- Skip comments and quoted text, carrying triple quotes across source lines.
+-- Skip comments and quoted text. Triple quotes and escaped newlines can span lines.
 local function python_code(line, quote)
   local parts, pos = {}, 1
   line = line:gsub("\\[\\'\"]", "  ")
@@ -58,7 +65,8 @@ local function python_code(line, quote)
       pos = mark + #quote
     end
   end
-  return table.concat(parts, " "), quote and #quote == 3 and quote or nil
+  local spanning = quote and (#quote == 3 or line:sub(-1) == "\\")
+  return table.concat(parts, " "), spanning and quote or nil
 end
 
 local function enclosing(scope, indent)
@@ -68,24 +76,31 @@ end
 
 local opening = { ["("] = true, ["{"] = true, ["["] = true }
 
+-- Python names do not depend on the buffer's 'iskeyword' word-motion settings.
+-- Keep non-ASCII UTF-8 bytes together for names such as café and 用户数.
+local python_word = "[a-zA-Z0-9_\128-\255]+"
+
 local function scopes(lines, python, index)
   local rows, scope = {}, {}
-  local quote, depth = nil, 0
+  local quote, depth, continued = nil, 0, false
   for i, text in ipairs(lines) do
     local declaration, blank_scope
     if python then
-      local in_string = quote ~= nil
+      -- Indentation only changes scope at the beginning of a logical line.
+      local starts_line = depth == 0 and not quote and not continued
       text, quote = python_code(text, quote)
-      if depth == 0 and text:find("%S") then
+      continued = text:sub(-1) == "\\"
+      if starts_line and text:find("%S") then
         local indent = vim.fn.strdisplaywidth(text:match("^%s*"))
         scope = enclosing(scope, indent)
         local header = text:gsub("^%s*async%s+", "")
-        local signature = header:match("^%s*def%s+(.+)") or header:match("^%s*class%s+(.+)")
+        local class = header:match("^%s*class%s+(.+)")
+        local signature = class or header:match("^%s*def%s+(.+)")
         if signature then
-          declaration = vim.fn.matchstr(signature, [[^\k\+]])
-          scope = { parent = scope, indent = indent }
+          declaration = signature:match("^" .. python_word)
+          scope = { parent = scope, indent = indent, is_class = class ~= nil }
         end
-      elseif i == index and depth == 0 and not in_string then
+      elseif i == index and starts_line then
         -- Dedenting a blank insertion line should not suggest a closed function's locals.
         -- Blank lines cannot change the real scope of subsequent Python statements.
         blank_scope = enclosing(scope, vim.fn.strdisplaywidth(lines[i]:match("^%s*")))
@@ -98,6 +113,27 @@ local function scopes(lines, python, index)
     rows[i] = { scope = blank_scope or scope, declaration = declaration, text = text }
   end
   return rows
+end
+
+local function line_names(text, cursor_line, python)
+  if not python then
+    local current
+    if cursor_line and vim.fn.match(cursor_line:sub(vim.fn.col(".")), [[^\k]]) == 0 then
+      current = vim.fn.expand("<cword>")
+    end
+    return vim.fn.split(text, [[\%(\k\@!.\)\+]]), current
+  end
+  local tokens = {}
+  for token in text:gmatch(python_word) do tokens[#tokens + 1] = token end
+  if cursor_line then
+    -- The comment and string filter changes byte positions, so locate the cursor
+    -- in the unmodified line before checking its name against the filtered tokens.
+    local col = vim.fn.col(".")
+    for first, token, last in cursor_line:gmatch("()(" .. python_word .. ")()") do
+      if first <= col and col < last then return tokens, token end
+    end
+  end
+  return tokens
 end
 
 local function nearby_names(lines, index, python)
@@ -113,13 +149,8 @@ local function nearby_names(lines, index, python)
     local row = rows[i]
     if not row then return end
     if row.scope == scope then
-      -- Neovim's keyword class retains UTF-8 names that Lua's %a would split.
-      local tokens = vim.fn.split(row.text, [[\%(\k\@!.\)\+]])
-      if i == index and #tokens > 0
-        and vim.fn.match(lines[i]:sub(vim.fn.col(".")), [[^\k]]) == 0 then
-        local current = vim.fn.expand("<cword>")
-        if vim.tbl_contains(tokens, current) then add(current) end
-      end
+      local tokens, current = line_names(row.text, i == index and lines[i], python)
+      if current and vim.tbl_contains(tokens, current) then add(current) end
       for _, token in ipairs(tokens) do add(token) end
     elseif row.declaration and row.scope.parent == scope then
       -- A sibling function is visible, but its parameters and body are not.
@@ -134,6 +165,9 @@ local function nearby_names(lines, index, python)
       if #names >= 200 then break end
     end
     scope = scope.parent
+    -- Python class bodies do not enclose methods lexically. An explicit
+    -- self.name still contributes its tokens when scanning the method itself.
+    while scope and scope.is_class do scope = scope.parent end
   end
   return names
 end
@@ -153,7 +187,7 @@ function M.capture()
     end
   end
   local mode = vim.api.nvim_get_mode().mode
-  local selection, selection_state = "", nil
+  local selection, selection_state, selection_offset = "", nil, nil
   if mode == "v" or mode == "V" then
     local anchor = vim.fn.getpos("v")
     local endpoint = vim.fn.getpos(".")
@@ -170,14 +204,26 @@ function M.capture()
     -- Text alone cannot identify an anchor change, especially in linewise mode.
     -- Encode a stable array as a string so the app can round-trip it unchanged.
     selection_state = vim.json.encode({ anchor, endpoint, vim.o.selection, vim.wo.virtualedit })
+    -- Keep the exact occurrence even when the selection is reversed or its text repeats.
+    -- getpos columns are one-based bytes. Virtual positions need not map to source bytes.
+    if mode == "v" and a >= first and b < first + #lines and anchor[4] == 0 and endpoint[4] == 0 then
+      local col = anchor[2] == a and anchor[3] or endpoint[3]
+      if a == b then col = math.min(anchor[3], endpoint[3]) end
+      local offset = col - 1
+      for i = 1, a - first do offset = offset + #lines[i] + 1 end
+      if #selection > 0 and code:sub(offset + 1, offset + #selection) == selection then
+        selection_offset = offset
+      end
+    end
   end
   return {
+    sessionID = session_id(),
     file = vim.api.nvim_buf_get_name(buf), filetype = vim.bo[buf].filetype,
     buffer = buf, window = vim.api.nvim_get_current_win(),
     changedtick = vim.api.nvim_buf_get_changedtick(buf),
     row = cursor[1], column = cursor[2], mode = mode,
     startLine = first, code = code, selection = selection, selectionState = selection_state,
-    identifiers = identifiers, openFiles = files,
+    selectionOffset = selection_offset, identifiers = identifiers, openFiles = files,
   }
 end
 
@@ -186,7 +232,8 @@ function M.apply(path)
   local before, now = payload.context, M.capture()
   -- Renaming a file or changing its language does not increment changedtick.
   for _, key in ipairs({
-    "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState",
+    "sessionID",
+    "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState", "selectionOffset",
   }) do
     if before[key] ~= now[key] then
       error("Neovim changed while generating. Output is available in VoiceCode; nothing was inserted.")

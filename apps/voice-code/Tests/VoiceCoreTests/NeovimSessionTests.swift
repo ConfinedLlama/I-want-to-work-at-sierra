@@ -127,6 +127,7 @@ import Testing
     model.checkContext()
     try await waitForConnection(model)
     let original = try #require(model.context)
+    #expect(original.snapshotSummary == "Last capture · Line 1 · 1 identifier · 1 open file")
     model.settings.socket = second
     try await withEditor(settings: model.settings, file: b) {
       model.checkContext()
@@ -166,4 +167,8 @@ import Testing
   let restored = Settings.load(defaults: defaults)
   #expect(restored.useContext)
   #expect(restored.socket == "original.sock")
+  #expect(Destination.focusedApp.contextNeed(restored) == .optional)
+  settings.useContext = false
+  #expect(Destination.neovim.contextNeed(settings) == .required)
+  #expect(Destination.focusedApp.contextNeed(settings) == .none)
 }

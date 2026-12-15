@@ -17,6 +17,10 @@ enum Phase: String {
 enum Destination: String, CaseIterable {
   case focusedApp = "Focused app"
   case neovim = "Neovim"
+
+  func contextNeed(_ settings: Settings) -> ContextNeed {
+    ContextNeed(useContext: settings.useContext, neovimDestination: self == .neovim)
+  }
 }
 
 // Speak only fixed status messages, never source text, app or file names, or a transcript.
@@ -391,9 +395,9 @@ enum VoiceNotice: String {
   }
 
   private func loadContext(settings: Settings, destination: Destination) async throws {
-    let outcome = try await ContextLoader.load(
-      ContextNeed(useContext: settings.useContext, neovimDestination: destination == .neovim)
-    ) { try await Neovim.capture(settings: settings) }
+    let outcome = try await ContextLoader.load(destination.contextNeed(settings)) {
+      try await Neovim.capture(settings: settings)
+    }
     context = outcome.context
     contextNotice = outcome.notice
   }

@@ -54,6 +54,14 @@ struct MenuContents: View {
   }
 }
 
+extension EditorContext {
+  var snapshotSummary: String {
+    let names = identifiers.count == 1 ? "1 identifier" : "\(identifiers.count) identifiers"
+    let files = openFiles.count == 1 ? "1 open file" : "\(openFiles.count) open files"
+    return "Last capture · Line \(row) · \(names) · \(files)"
+  }
+}
+
 struct Dashboard: View {
   @ObservedObject var model: AppModel
   @State private var tab = 0
@@ -123,7 +131,7 @@ struct Dashboard: View {
         Text(
           model.mode == .dictation
             ? "Whisper transcribes your words. Use the shortcut in a chat, document, or text field to insert them."
-            : "Describe a Python script or edit. A local coding model uses your instruction and optional editor context."
+            : "Describe a Python script or an edit to the selected code."
         )
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
@@ -181,11 +189,15 @@ struct Dashboard: View {
             ForEach(Destination.allCases, id: \.self) { Text($0.rawValue).tag($0) }
           }.labelsHidden().frame(width: 155)
         }
-        Toggle("Include connected Neovim context", isOn: $model.settings.useContext)
-          .onChange(of: model.settings.useContext) { model.settings.saveContextPreference() }
-        if model.destination == .neovim || model.settings.useContext
-          || !model.checkedSockets.isEmpty
-        {
+        let need = model.destination.contextNeed(model.settings)
+        if need == .required {
+          Label("VoiceCode reads the active buffer in this session.", systemImage: "text.cursor")
+            .font(.callout)
+        } else {
+          Toggle("Include connected Neovim context", isOn: $model.settings.useContext)
+            .onChange(of: model.settings.useContext) { model.settings.saveContextPreference() }
+        }
+        if need != .none || !model.checkedSockets.isEmpty {
           HStack(spacing: 12) {
             Label(
               model.settings.socketPath.isEmpty
@@ -215,24 +227,25 @@ struct Dashboard: View {
             }
           }
         }
-        if let context = model.context {
+        if need == .none {
+          Text("Editor context is off for focused apps.")
+            .font(.callout).foregroundStyle(.secondary)
+        } else if let context = model.context {
           Label(context.file.isEmpty ? "Unnamed buffer" : context.file, systemImage: "doc.text")
             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-          Text(
-            "Line \(context.row) · \(context.identifiers.count) identifiers · \(context.openFiles.count) open files"
-          )
-          .font(.caption).foregroundStyle(.secondary)
+          Text(context.snapshotSummary)
+            .font(.caption).foregroundStyle(.secondary)
         } else {
           Text("Context is captured when recording starts. Connect a Neovim socket in Setup.")
             .font(.callout).foregroundStyle(.secondary)
         }
-        if let notice = model.contextNotice {
+        if need != .none, let notice = model.contextNotice {
           Label(notice, systemImage: "exclamationmark.triangle")
             .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         if model.destination == .neovim {
           Text(
-            "Inserts literal text into the connected buffer. Changed buffers are never overwritten."
+            "VoiceCode checks the buffer and cursor again before inserting text."
           )
           .font(.caption).foregroundStyle(.secondary)
         }

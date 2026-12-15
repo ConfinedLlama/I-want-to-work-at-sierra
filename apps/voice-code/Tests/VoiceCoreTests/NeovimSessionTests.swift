@@ -106,3 +106,64 @@ import Testing
     #expect(model.isError)
   }
 }
+
+@MainActor @Test func switchingCheckedSessionsReadsFreshFilesAndNeverFallsBack() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let model = AppModel(captureTarget: { nil })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.destination = .neovim
+  let first = folder.appendingPathComponent("first.sock").path
+  let second = folder.appendingPathComponent("second.sock").path
+  let a = folder.appendingPathComponent("a.py")
+  let b = folder.appendingPathComponent("b.py")
+  try "first_count = 1\n".write(to: a, atomically: true, encoding: .utf8)
+  try "second_count = 2\n".write(to: b, atomically: true, encoding: .utf8)
+  model.settings.socket = first
+  let firstSettings = model.settings
+  try await withEditor(settings: firstSettings, file: a) {
+    model.checkContext()
+    try await waitForConnection(model)
+    let original = try #require(model.context)
+    model.settings.socket = second
+    try await withEditor(settings: model.settings, file: b) {
+      model.checkContext()
+      model.switchSession(to: first)
+      try await waitForConnection(model)
+      #expect(model.context?.file.hasSuffix("b.py") == true)
+      #expect(model.checkedSockets == [second, first])
+      try await Neovim.insert("# changed", context: original, settings: firstSettings)
+      model.switchSession(to: first)
+      try await waitForConnection(model)
+      #expect(model.context?.file.hasSuffix("a.py") == true)
+      #expect(model.context?.code.contains("changed") == true)
+      #expect(model.checkedSockets == [first, second])
+      model.switchSession(to: "unknown")
+      #expect(model.settings.socket == first)
+    }
+    model.switchSession(to: second)
+    try await waitForConnection(model)
+    #expect(model.isError)
+    #expect(model.settings.socket == second)
+    #expect(model.context == nil)
+    model.switchSession(to: first)
+    try await waitForConnection(model)
+    #expect(model.context?.file.hasSuffix("a.py") == true)
+  }
+}
+
+@MainActor @Test func enablingHintsDoesNotPersistATemporarySession() throws {
+  let suite = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  defaults.set("original.sock", forKey: "socket")
+  var settings = Settings.load(defaults: defaults)
+  settings.socket = "temporary.sock"
+  settings.useContext = true
+  settings.saveContextPreference(in: defaults)
+  let restored = Settings.load(defaults: defaults)
+  #expect(restored.useContext)
+  #expect(restored.socket == "original.sock")
+}

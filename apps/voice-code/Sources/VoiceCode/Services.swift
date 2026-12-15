@@ -40,6 +40,10 @@ struct Settings: Sendable {
     ] {
       defaults.set(value, forKey: key)
     }
+    saveContextPreference(in: defaults)
+  }
+
+  @MainActor func saveContextPreference(in defaults: UserDefaults = .standard) {
     defaults.set(useContext, forKey: "useContext")
   }
 }

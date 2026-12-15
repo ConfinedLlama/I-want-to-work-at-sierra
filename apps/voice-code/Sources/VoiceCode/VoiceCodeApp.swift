@@ -182,7 +182,39 @@ struct Dashboard: View {
           }.labelsHidden().frame(width: 155)
         }
         Toggle("Include connected Neovim context", isOn: $model.settings.useContext)
-          .onChange(of: model.settings.useContext) { model.settings.save() }
+          .onChange(of: model.settings.useContext) { model.settings.saveContextPreference() }
+        if model.destination == .neovim || model.settings.useContext
+          || !model.checkedSockets.isEmpty
+        {
+          HStack(spacing: 12) {
+            Label(
+              model.settings.socketPath.isEmpty
+                ? "No socket configured" : model.settings.socketPath,
+              systemImage: "link"
+            )
+            .font(.system(.caption, design: .monospaced))
+            .lineLimit(1).truncationMode(.middle).help(model.settings.socketPath)
+            .accessibilityLabel("Configured Neovim socket \(model.settings.socketPath)")
+            Spacer()
+            if !model.checkedSockets.isEmpty {
+              Menu("Switch session") {
+                ForEach(model.checkedSockets, id: \.self) { socket in
+                  Button {
+                    model.switchSession(to: socket)
+                  } label: {
+                    if socket == model.settings.socketPath {
+                      Label(socket, systemImage: "checkmark")
+                    } else {
+                      Text(verbatim: socket)
+                    }
+                  }
+                }
+              }
+              .fixedSize()
+              .accessibilityIdentifier("switchNeovimSession")
+            }
+          }
+        }
         if let context = model.context {
           Label(context.file.isEmpty ? "Unnamed buffer" : context.file, systemImage: "doc.text")
             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -308,10 +340,11 @@ struct Dashboard: View {
         )
         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(
           horizontal: false, vertical: true)
-        Button("Check connection") {
-          model.settings.save()
-          model.checkContext()
-        }.disabled(model.busy)
+        Button("Check connection") { model.checkContext() }.disabled(model.busy)
+        Text(
+          "Checked sockets appear in Workspace until you quit. Save settings to keep the current socket for the next launch."
+        )
+        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
       Button("Save settings") {
         model.settings.save()

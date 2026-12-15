@@ -56,6 +56,7 @@ enum VoiceNotice: String {
   @Published var isError = false
   @Published var context: EditorContext?
   @Published var contextNotice: String?
+  @Published private(set) var checkedSockets: [String] = []
   @Published var input = ""
   @Published var revision: String?
   @Published private(set) var pendingQuestion: PythonQuestion?
@@ -522,6 +523,12 @@ enum VoiceNotice: String {
     _ = AXIsProcessTrustedWithOptions(options)
   }
 
+  func switchSession(to socket: String) {
+    guard !busy, checkedSockets.contains(socket) else { return }
+    settings.socket = socket
+    checkContext()
+  }
+
   func checkContext() {
     guard !busy else { return }
     let requested = settings
@@ -542,6 +549,10 @@ enum VoiceNotice: String {
           throw VoiceError.message("Neovim settings changed. Check the connection again.")
         }
         context = snapshot
+        // Only remember explicitly checked addresses for this app launch.
+        // A path can be reused by a new process, so never cache its buffer.
+        let socket = requested.socketPath
+        checkedSockets = [socket] + checkedSockets.filter { $0 != socket }.prefix(7)
         message = "Connected to \(snapshot.file.isEmpty ? "an unnamed buffer" : snapshot.file)."
         isError = false
       } catch {

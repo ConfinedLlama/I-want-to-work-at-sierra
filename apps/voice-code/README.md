@@ -231,7 +231,7 @@ No changes to `init.lua` or plugin installation are necessary.
 bash scripts/check.sh
 ```
 
-This runs Swift formatting checks, Swift tests, headless Neovim integration tests, and a signed build in a temporary directory.
+This runs Swift formatting checks, a system Python syntax-checker preflight on valid and malformed snippets, Swift tests, headless Neovim integration tests, and a signed build in a temporary directory.
 Running `bash scripts/build-app.sh` separately installs the app in `~/Applications/VoiceCode.app` by default, outside potentially synced Desktop folders that can invalidate bundle signatures.
 Pass a destination path as the first argument to `build-app.sh` to override it.
 The app is ad-hoc signed for local use; it is not a notarized public release.

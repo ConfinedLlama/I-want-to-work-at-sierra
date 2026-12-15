@@ -26,16 +26,22 @@ public enum SpeechInput {
   public static func transcribe(audio: URL, recognize: () async throws -> String) async throws
     -> String
   {
+    try await transcribe(audio: audio) { _ in try await recognize() }
+  }
+
+  public static func transcribe(
+    audio: URL, recognize: (_ offsetMilliseconds: Int) async throws -> String
+  ) async throws -> String {
     try Task.checkCancellation()
-    guard try hasSignal(audio) else { throw noSpeech }
+    guard let offset = try recognitionOffset(audio) else { throw noSpeech }
     try Task.checkCancellation()
-    let text = try await recognize().trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = try await recognize(offset).trimmingCharacters(in: .whitespacesAndNewlines)
     try Task.checkCancellation()
     guard !text.isEmpty, text != "[BLANK_AUDIO]" else { throw noSpeech }
     return text
   }
 
-  private static func hasSignal(_ url: URL) throws -> Bool {
+  private static func recognitionOffset(_ url: URL) throws -> Int? {
     let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
     let format = file.processingFormat
     guard format.sampleRate == 16000, format.channelCount == 1,
@@ -49,6 +55,7 @@ public enum SpeechInput {
     // consecutive windows above about -72 dBFS rules it out even across a boundary.
     let threshold = 8.0 / 32768
     var activeWindows = 0
+    var firstSound: AVAudioFramePosition?
     while file.framePosition < file.length {
       try Task.checkCancellation()
       try file.read(into: buffer)
@@ -61,11 +68,19 @@ public enum SpeechInput {
         sum += value
         squares += value * value
       }
+      // A silent first Whisper segment can invent words. Trim only complete
+      // zero-valued windows, preserving even a quiet onset below the speech threshold.
+      if firstSound == nil, squares > 0 {
+        firstSound = file.framePosition - AVAudioFramePosition(frames)
+      }
       let mean = sum / Double(frames)
       let active = squares / Double(frames) - mean * mean > threshold * threshold
       activeWindows = active ? activeWindows + 1 : 0
-      if activeWindows == 3 { return true }
+      if activeWindows == 3, let firstSound {
+        // At 16 kHz each millisecond holds 16 frames. Keep one second of pre-roll.
+        return max(0, Int(firstSound / 16) - 1_000)
+      }
     }
-    return false
+    return nil
   }
 }

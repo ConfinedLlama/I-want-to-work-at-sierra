@@ -58,12 +58,13 @@ enum Models {
         "Choose a whisper.cpp .bin model in Settings. See the setup guide for the download command."
       )
     }
-    return try await SpeechInput.transcribe(audio: audio) {
+    return try await SpeechInput.transcribe(audio: audio) { offset in
       let output = audio.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).path
       defer { try? FileManager.default.removeItem(atPath: output + ".txt") }
       var args = [
         "-m", settings.modelPath, "-f", audio.path, "-otxt", "-of", output, "-np", "-l", "auto",
       ]
+      if offset > 0 { args += ["-ot", String(offset)] }
       if let context, let prompt = SpeechInput.whisperPrompt(identifiers: context.identifiers) {
         args += ["--prompt", prompt]
       }

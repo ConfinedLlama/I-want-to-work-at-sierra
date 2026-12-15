@@ -7,13 +7,14 @@ struct PythonQuestion: Sendable {
   let context: EditorContext?
   let selectedText: String
   var question: String
+  var placement: PythonPlacement = .standalone
   var history: [ClarificationTurn] = []
 
   mutating func respond(_ answer: String) async throws -> CodeReply {
     history.append(ClarificationTurn(question: question, answer: answer))
     let output = try await Models.code(
       instruction: instruction, settings: settings, context: context, selectedText: selectedText,
-      clarifications: history)
+      clarifications: history, placement: placement)
     question = output.clarification
     return output
   }

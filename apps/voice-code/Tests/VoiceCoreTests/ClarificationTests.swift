@@ -112,6 +112,29 @@ private struct SentInstruction: Decodable {
   #expect(sent.selectedText == "Selected in target")
 }
 
+@MainActor @Test func answersCheckIndentationOnlyForTheOriginalNeovimDestination() async throws {
+  let code = #"{"message":{"content":"{\"code\":\"x = 1\\n    y = 2\",\"question\":\"\"}"}}"#
+  let server = try await ReadinessHTTPFixture.start(body: code, nextBodies: [code])
+  defer { server.stop() }
+  var settings = Settings.load()
+  settings.ollama = server.address
+  let context = EditorContext(
+    file: "report.py", filetype: "python", buffer: 1, window: 2, changedtick: 3, row: 2,
+    column: 4, mode: "i", startLine: 1, code: "def f():\n    ", selection: "",
+    identifiers: ["f"], openFiles: [])
+  var question = PythonQuestion(
+    instruction: "set two variables", settings: settings, context: context, selectedText: "",
+    question: "Which names?")
+  var editor = question
+  editor.placement = PythonPlacement(neovim: context)
+  let reply = try await editor.respond("x and y")
+  #expect(reply.code == "x = 1\n    y = 2")
+  // A chat can use the same editor hints without inheriting the editor's indentation.
+  await #expect(throws: VoiceError.self) {
+    _ = try await question.respond("x and y")
+  }
+}
+
 @MainActor @Test func cancelledOrFailedAnswersCanBeRetriedWithoutDuplicatingHistory() async throws {
   let server = try await ReadinessHTTPFixture.start(
     body: firstQuestion, nextBodies: ["invalid", completed])

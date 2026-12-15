@@ -392,15 +392,15 @@ enum VoiceNotice: String {
     let snapshotDestination = capturedDestination
     let snapshotContext = context
     let snapshotTarget = target
+    let placement: PythonPlacement =
+      snapshotDestination == .neovim
+      ? snapshotContext.map(PythonPlacement.init(neovim:)) ?? .standalone : .standalone
     let output = try await PipelineCoordinator.run(
       transcript: transcript, mode: snapshotMode, intent: deliver ? .insert : .preview,
       generate: { instruction in
         self.phase = .generating
         self.message = "Turning your instruction into Python..."
         do {
-          let placement =
-            snapshotDestination == .neovim
-            ? snapshotContext.map(PythonPlacement.init(neovim:)) ?? .standalone : .standalone
           return try await Models.code(
             instruction: instruction, settings: settings, context: snapshotContext,
             selectedText: snapshotTarget?.selectedText ?? "", placement: placement)
@@ -433,7 +433,8 @@ enum VoiceNotice: String {
     if let clarification = output.clarification {
       pendingQuestion = PythonQuestion(
         instruction: transcript, settings: settings, context: snapshotContext,
-        selectedText: snapshotTarget?.selectedText ?? "", question: clarification)
+        selectedText: snapshotTarget?.selectedText ?? "", question: clarification,
+        placement: placement)
       message = "Answer the question in VoiceCode to preview your Python."
       announce(.clarify)
     } else if !deliver {

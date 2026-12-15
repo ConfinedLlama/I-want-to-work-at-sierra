@@ -147,8 +147,26 @@ import Testing
     model.switchSession(to: second)
     try await waitForConnection(model)
     #expect(model.isError)
+    #expect(model.statusTitle == "Check Neovim")
+    #expect(!model.message.contains("E247"))
+    #expect(model.message.contains("session"))
     #expect(model.settings.socket == second)
     #expect(model.context == nil)
+    model.settings.useContext = false
+    #expect(model.isError)
+    model.destination = .focusedApp
+    #expect(!model.isError)
+    #expect(model.statusTitle == "Ready")
+    #expect(!model.message.contains("E247"))
+    model.destination = .neovim
+    model.checkContext()
+    try await waitForConnection(model)
+    #expect(model.connectionFailed)
+    model.settings.useContext = true
+    model.destination = .focusedApp
+    #expect(model.isError)
+    model.settings.useContext = false
+    #expect(!model.isError)
     model.switchSession(to: first)
     try await waitForConnection(model)
     #expect(model.context?.file.hasSuffix("a.py") == true)

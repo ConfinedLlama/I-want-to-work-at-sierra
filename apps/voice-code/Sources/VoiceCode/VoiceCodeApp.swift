@@ -36,7 +36,7 @@ struct MenuContents: View {
   @ObservedObject var model: AppModel
   @Environment(\.openWindow) private var openWindow
   var body: some View {
-    Text("\(model.mode.rawValue) · \(model.phase.rawValue)")
+    Text("\(model.mode.rawValue) · \(model.statusTitle)")
     Button(model.phase == .recording ? "Finish recording" : "Record") { model.toggle() }
       .disabled(model.busy && model.phase != .recording)
     if model.canCancel {
@@ -100,11 +100,14 @@ struct Dashboard: View {
     VStack(alignment: .leading, spacing: 18) {
       card {
         HStack {
+          let showError = model.isError && !model.busy
           Label(
-            model.phase.rawValue,
-            systemImage: model.phase == .recording ? "mic.fill" : "circle.fill"
+            model.statusTitle,
+            systemImage: showError
+              ? "exclamationmark.triangle.fill"
+              : model.phase == .recording ? "mic.fill" : "circle.fill"
           )
-          .font(.headline).foregroundStyle(model.phase == .recording ? .red : .indigo)
+          .font(.headline).foregroundStyle(showError || model.phase == .recording ? .red : .indigo)
           Spacer()
           if model.shortcutsAvailable {
             Text("Tap or hold  \(model.shortcutPreset.symbols) Space").font(.callout)
@@ -230,6 +233,8 @@ struct Dashboard: View {
         if need == .none {
           Text("Editor context is off for focused apps.")
             .font(.callout).foregroundStyle(.secondary)
+        } else if model.connectionFailed {
+          Button("Retry connection", systemImage: "arrow.clockwise") { model.checkContext() }
         } else if let context = model.context {
           Label(context.file.isEmpty ? "Unnamed buffer" : context.file, systemImage: "doc.text")
             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)

@@ -38,10 +38,15 @@ enum VoiceNotice: String {
 
 @MainActor final class AppModel: ObservableObject {
   @Published var mode: VoiceMode = .dictation
-  @Published var destination: Destination = .focusedApp
+  @Published var destination: Destination = .focusedApp {
+    didSet {
+      if oldValue != destination { clearUnusedConnectionError() }
+    }
+  }
   @Published var phase: Phase = .ready
   @Published var settings = Settings.load() {
     didSet {
+      if oldValue.useContext != settings.useContext { clearUnusedConnectionError() }
       guard oldValue.socket != settings.socket || oldValue.nvim != settings.nvim else { return }
       context = nil
       contextNotice = nil
@@ -57,7 +62,10 @@ enum VoiceNotice: String {
   @Published private(set) var shortcutPreset: ShortcutPreset
   @Published private(set) var shortcutConflict: ShortcutConflict?
   @Published private(set) var shortcutsAvailable = false
-  @Published var isError = false
+  @Published var isError = false {
+    didSet { connectionFailed = false }
+  }
+  private(set) var connectionFailed = false
   @Published var context: EditorContext?
   @Published var contextNotice: String?
   @Published private(set) var checkedSockets: [String] = []
@@ -105,6 +113,16 @@ enum VoiceNotice: String {
     self.captureTarget = captureTarget
   }
   var busy: Bool { phase != .ready }
+  var statusTitle: String {
+    guard !busy, isError else { return phase.rawValue }
+    return connectionFailed ? "Check Neovim" : "Needs attention"
+  }
+
+  private func clearUnusedConnectionError() {
+    guard !busy, connectionFailed, destination.contextNeed(settings) == .none else { return }
+    isError = false
+    message = "Ready for focused apps without Neovim context."
+  }
   var recordingTime: String {
     String(format: "%d:%02d", seconds / 60, seconds % 60)
   }
@@ -570,6 +588,7 @@ enum VoiceNotice: String {
     let cancelled = error is CancellationError || Task.isCancelled
     message = cancelled ? "Cancelled. Nothing was inserted." : error.localizedDescription
     isError = !cancelled
+    connectionFailed = !cancelled && error is NeovimConnectionFailure
     if cancelled {
       announce(.cancelled)
     } else if phase == .delivering && !result.isEmpty {

@@ -147,14 +147,24 @@ enum Models {
   }
 }
 
+struct NeovimConnectionFailure: LocalizedError {
+  var errorDescription: String? {
+    "Cannot reach the selected Neovim session. Restart it, switch sessions, or check the socket in Setup."
+  }
+}
+
 enum Neovim {
   static var bridge: URL { Bundle.module.url(forResource: "neovim", withExtension: "lua")! }
 
   private static func evaluate(_ lua: String, settings: Settings) async throws -> String {
     let expression = LuaExpression.vim(lua)
-    return try await ShellFreeProcess.run(
-      executable: settings.neovimPath,
-      arguments: ["--server", settings.socketPath, "--remote-expr", expression], timeout: 5)
+    do {
+      return try await ShellFreeProcess.run(
+        executable: settings.neovimPath,
+        arguments: ["--server", settings.socketPath, "--remote-expr", expression], timeout: 5)
+    } catch VoiceError.message(let detail) where detail.contains("E247:") {
+      throw NeovimConnectionFailure()
+    }
   }
 
   static func capture(settings: Settings) async throws -> EditorContext {

@@ -190,7 +190,7 @@ For a second editor, use a different socket such as `~/.cache/nvim/work.sock` an
 Choose **Workspace > Switch session** to reconnect and refresh the buffer.
 The menu lists up to eight sockets you explicitly checked during this launch.
 VoiceCode does not search for running editors.
-If the chosen socket has closed, select another session or restart the intended editor.
+If the chosen socket has closed, select another session or restart the intended editor and click **Retry connection**.
 VoiceCode never redirects an edit to a different socket on failure.
 Use **Save settings** to keep the current socket after quitting.
 Enable **Include connected Neovim context** to use that session while dictating in another app, including a chat.

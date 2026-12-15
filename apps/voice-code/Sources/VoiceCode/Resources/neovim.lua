@@ -76,6 +76,10 @@ end
 
 local opening = { ["("] = true, ["{"] = true, ["["] = true }
 
+-- Python names do not depend on the buffer's 'iskeyword' word-motion settings.
+-- Keep non-ASCII UTF-8 bytes together for names such as café and 用户数.
+local python_word = "[a-zA-Z0-9_\128-\255]+"
+
 local function scopes(lines, python, index)
   local rows, scope = {}, {}
   local quote, depth, continued = nil, 0, false
@@ -93,7 +97,7 @@ local function scopes(lines, python, index)
         local class = header:match("^%s*class%s+(.+)")
         local signature = class or header:match("^%s*def%s+(.+)")
         if signature then
-          declaration = vim.fn.matchstr(signature, [[^\k\+]])
+          declaration = signature:match("^" .. python_word)
           scope = { parent = scope, indent = indent, is_class = class ~= nil }
         end
       elseif i == index and starts_line then
@@ -111,6 +115,27 @@ local function scopes(lines, python, index)
   return rows
 end
 
+local function line_names(text, cursor_line, python)
+  if not python then
+    local current
+    if cursor_line and vim.fn.match(cursor_line:sub(vim.fn.col(".")), [[^\k]]) == 0 then
+      current = vim.fn.expand("<cword>")
+    end
+    return vim.fn.split(text, [[\%(\k\@!.\)\+]]), current
+  end
+  local tokens = {}
+  for token in text:gmatch(python_word) do tokens[#tokens + 1] = token end
+  if cursor_line then
+    -- The comment and string filter changes byte positions, so locate the cursor
+    -- in the unmodified line before checking its name against the filtered tokens.
+    local col = vim.fn.col(".")
+    for first, token, last in cursor_line:gmatch("()(" .. python_word .. ")()") do
+      if first <= col and col < last then return tokens, token end
+    end
+  end
+  return tokens
+end
+
 local function nearby_names(lines, index, python)
   local rows = scopes(lines, python, index)
   local names, seen = {}, {}
@@ -124,13 +149,8 @@ local function nearby_names(lines, index, python)
     local row = rows[i]
     if not row then return end
     if row.scope == scope then
-      -- Neovim's keyword class retains UTF-8 names that Lua's %a would split.
-      local tokens = vim.fn.split(row.text, [[\%(\k\@!.\)\+]])
-      if i == index and #tokens > 0
-        and vim.fn.match(lines[i]:sub(vim.fn.col(".")), [[^\k]]) == 0 then
-        local current = vim.fn.expand("<cword>")
-        if vim.tbl_contains(tokens, current) then add(current) end
-      end
+      local tokens, current = line_names(row.text, i == index and lines[i], python)
+      if current and vim.tbl_contains(tokens, current) then add(current) end
       for _, token in ipairs(tokens) do add(token) end
     elseif row.declaration and row.scope.parent == scope then
       -- A sibling function is visible, but its parameters and body are not.

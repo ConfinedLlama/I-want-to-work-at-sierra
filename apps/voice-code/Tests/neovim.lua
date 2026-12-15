@@ -335,6 +335,29 @@ check(not vim.tbl_contains(snapshot.identifiers, "f") and not vim.tbl_contains(s
 check(not vim.tbl_contains(snapshot.identifiers, string.rep("x", 129)), "Skip long opaque tokens")
 check(#vim.tbl_filter(function(name) return name == "result" end, snapshot.identifiers) == 1, "Deduplicate names")
 
+reset({
+  "def build_report(user_count, order_count):",
+  "    sent_count = order_count-user_count",
+  "    notes = 'ignored_count'; 汇总数 = sent_count",
+  "    return sent_count",
+  "def after_report():",
+  "    return 1",
+})
+-- Many editing configurations split snake case for word motions or join hyphenated words.
+local custom_words = "@,48-57,192-255,-,."
+vim.bo.iskeyword = custom_words
+vim.api.nvim_win_set_cursor(0, { 2, #"    sent_count = order_count-user" })
+local names = bridge.capture().identifiers
+check(names[1] == "user_count" and vim.tbl_contains(names, "order_count")
+    and vim.tbl_contains(names, "sent_count"), "Python identifiers follow syntax regardless of word motions")
+check(vim.tbl_contains(names, "after_report") and not vim.tbl_contains(names, "count")
+    and not vim.tbl_contains(names, "count-user"), "Retain whole declarations and exclude name fragments")
+vim.api.nvim_win_set_cursor(0, { 3, #"    notes = 'ignored_count'; 汇" })
+names = bridge.capture().identifiers
+check(names[1] == "汇总数" and not vim.tbl_contains(names, "ignored_count"),
+  "Rank Unicode names after a quoted literal by their actual cursor position")
+check(vim.bo.iskeyword == custom_words, "Capturing identifiers leaves the user's word settings untouched")
+
 reset({ "let stale = 0", "let current = 1" })
 vim.bo.filetype = "javascript"
 vim.api.nvim_win_set_cursor(0, { 2, 4 })

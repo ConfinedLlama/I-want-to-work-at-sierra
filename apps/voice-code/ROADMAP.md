@@ -110,4 +110,10 @@ Private pasteboards reproduced clipboard changes without an ownership change.
 Simulated input loss reproduced a recording that stayed in Listening and a premature shortcut release that could submit partial audio.
 The hardware, native picker, VoiceOver and cross-app checks above still need hands-on verification.
 
+The macOS job with Swift 6.1.2 crashed compiling the original inline accessibility callback.
+Moving model creation to a factory let the job start all Swift tests.
+The first group of Python processes then exceeded several test deadlines on that runner.
+The check script now exercises both valid and invalid parser inputs before parallel tests start timing subprocesses.
+Device cancellation and timeout assertions keep their original deadlines.
+
 Read the current code and rerun relevant checks before relying on these dated results.

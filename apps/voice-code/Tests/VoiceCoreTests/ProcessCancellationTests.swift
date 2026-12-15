@@ -53,7 +53,7 @@ private struct ProcessFixture {
   // F_GETPATH is Darwin's public fcntl operation for resolving an open descriptor.
   var arguments: [String] {
     [
-      "-c",
+      "-I", "-S", "-B", "-c",
       """
       import fcntl, json, os, signal, sys, time
       mode = sys.argv[2]

@@ -227,6 +227,7 @@ enum VoiceNotice: String {
     let currentSettings = settings
     operation = Task { [self] in
       do {
+        try target?.validateSelection(for: capturedMode)
         if purpose != .answer {
           try await loadContext(settings: currentSettings, destination: capturedDestination)
         }
@@ -495,7 +496,7 @@ enum VoiceNotice: String {
           self.announce(.inserted)
         } else if let snapshotTarget {
           if let refusal = snapshotTarget.refusal { throw VoiceError.message(refusal.rawValue) }
-          try await snapshotTarget.paste(text)
+          try await snapshotTarget.paste(text, mode: snapshotMode)
           self.message =
             "Paste sent to \(snapshotTarget.app.localizedName ?? "your app"). Result is also available here."
           self.announce(.pasteSent)

@@ -278,6 +278,10 @@ enum Neovim {
   var selectedText: String { selection.text }
   var refusal: PasteRefusal? { focus.refusal }
 
+  func validateSelection(for mode: VoiceMode) throws {
+    try selection.validate(for: mode)
+  }
+
   static func capture() -> PasteTarget? {
     guard let app = NSWorkspace.shared.frontmostApplication,
       app.processIdentifier != ProcessInfo.processInfo.processIdentifier
@@ -339,12 +343,12 @@ enum Neovim {
     }
   }
 
-  func validateFocus() throws {
-    try validateApplication()
-    try focus.validate(Self.currentFocus(in: app), captured: selection, read: Self.readSelection)
-  }
-
-  func paste(_ text: String) async throws {
+  func paste(_ text: String, mode: VoiceMode) async throws {
+    func validateFocus() throws {
+      try validateApplication()
+      try focus.validate(
+        Self.currentFocus(in: app), captured: selection, mode: mode, read: Self.readSelection)
+    }
     guard AXIsProcessTrusted() else {
       throw VoiceError.message(PasteRefusal.accessibilityDisabled.rawValue)
     }

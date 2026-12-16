@@ -85,14 +85,36 @@ public enum ContextLoader {
 
 public struct PasteSelection: Equatable {
   public let text: String
+  private let truncated: Bool
   private let range: NSRange?
   private let digest: SHA256.Digest?
 
   public init(text: String?, range: NSRange?) {
     // Keep model context bounded, but detect edits anywhere in a longer selection.
-    self.text = String((text ?? "").prefix(8000))
+    let original = text ?? ""
+    let prefix = original.prefix(8_000)
+    self.text = String(prefix)
+    truncated = prefix.endIndex != original.endIndex
     self.range = range
     digest = text.map { SHA256.hash(data: Data($0.utf8)) }
+  }
+
+  public func validate(for mode: VoiceMode) throws {
+    // A paste replaces the entire selection. Python needs all of its text,
+    // while literal dictation does not use the previous text at all.
+    guard mode == .python else { return }
+    if truncated {
+      throw VoiceError.message(
+        "Shorten the selection to 8,000 characters or fewer and record again. Nothing was inserted."
+      )
+    }
+    // AX reports UTF-16 offsets, including both units of a surrogate pair.
+    // Some chat apps provide no range at all.
+    if let range, range.length != text.utf16.count {
+      throw VoiceError.message(
+        "VoiceCode cannot read the full selection. Select a shorter passage or clear the selection and record again."
+      )
+    }
   }
 }
 
@@ -113,7 +135,7 @@ public struct PasteFocus<Identity: Equatable> {
   }
 
   public func validate(
-    _ current: Self, captured: PasteSelection, read: (Identity) -> PasteSelection
+    _ current: Self, captured: PasteSelection, mode: VoiceMode, read: (Identity) -> PasteSelection
   ) throws {
     if let refusal = refusal ?? current.refusal { throw VoiceError.message(refusal.rawValue) }
     guard window == current.window, element == current.element else {
@@ -123,5 +145,6 @@ public struct PasteFocus<Identity: Equatable> {
     guard captured == current.selection(read: read) else {
       throw VoiceError.message("The cursor or selection changed. Copy the result from VoiceCode.")
     }
+    try captured.validate(for: mode)
   }
 }

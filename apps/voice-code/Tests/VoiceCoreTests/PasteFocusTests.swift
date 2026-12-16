@@ -12,8 +12,8 @@ private struct Snapshot {
   let focus: PasteFocus<Int>
   let selection: PasteSelection
 
-  func validate(_ current: Self) throws {
-    try focus.validate(current.focus, captured: selection) { _ in current.selection }
+  func validate(_ current: Self, mode: VoiceMode = .dictation) throws {
+    try focus.validate(current.focus, captured: selection, mode: mode) { _ in current.selection }
   }
 }
 
@@ -99,7 +99,7 @@ private func snapshot(
   let original = snapshot()
   for current in [snapshot(element: 80), snapshot(field: password), snapshot(window: 5)] {
     #expect(throws: VoiceError.self) {
-      try original.focus.validate(current.focus, captured: original.selection) { _ in
+      try original.focus.validate(current.focus, captured: original.selection, mode: .python) { _ in
         Issue.record("Revalidation read a different or forbidden destination")
         return PasteSelection(text: "private", range: nil)
       }
@@ -148,4 +148,49 @@ private func snapshot(
     #expect(error.localizedDescription.contains("clipboard"))
   }
   #expect(board.string(forType: .string) == "unrelated")
+}
+
+@Test @MainActor func incompletePythonSelectionsCannotReplaceTheEntireRange() async throws {
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try #require(board.setString("keep this copy", forType: .string))
+  let start = board.changeCount
+  let range = NSRange(location: 8, length: 30)
+  let cases: [(Snapshot, String)] = [
+    (snapshot(text: String(repeating: "x", count: 8_001), range: nil), "8,000"),
+    (snapshot(text: nil, range: range), "selection"),
+    (snapshot(text: "", range: range), "selection"),
+    (snapshot(text: "partial", range: range), "selection"),
+  ]
+  for (field, guidance) in cases {
+    #expect(throws: VoiceError.self) { try field.selection.validate(for: .python) }
+    try field.validate(field, mode: .dictation)
+    do {
+      try await PasteboardDelivery.paste(
+        "new_total = 0", on: board,
+        validate: { try field.validate(field, mode: .python) },
+        send: { Issue.record("Dispatched an edit over an incomplete selection") })
+      Issue.record("A stable field can still have an unreadable selection")
+    } catch let error as VoiceError {
+      #expect(error.localizedDescription.contains(guidance))
+    }
+    #expect(board.changeCount == start)
+    #expect(board.string(forType: .string) == "keep this copy")
+  }
+}
+
+@Test func completeUnicodeAndSparseSelectionsAllowPythonEdits() throws {
+  // The final emoji is one of 8,000 characters and occupies two AX units.
+  let text = String(repeating: "a", count: 7_999) + "🐍"
+  let exact = snapshot(text: text, range: NSRange(location: 12, length: 8_001))
+  #expect(exact.selection.text == text)
+  for field in [
+    exact,
+    snapshot(text: text, range: nil),
+    snapshot(text: nil, range: NSRange(location: 11, length: 0)),
+    snapshot(window: nil, element: nil, text: nil, range: nil),
+  ] {
+    try field.selection.validate(for: .python)
+    try field.validate(field, mode: .python)
+  }
 }

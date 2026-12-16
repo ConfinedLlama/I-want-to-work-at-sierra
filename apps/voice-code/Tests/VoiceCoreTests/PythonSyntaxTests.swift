@@ -379,3 +379,28 @@ func visualEditsRespectPythonLogicalLines(incomplete: String) async throws {
     try await PythonSyntax.validate("count", placement: insertion(startLine: 1))
   }
 }
+
+@Test(
+  arguments: ["n", "i", "v"],
+  [
+    "def f():\n" + String(repeating: "    count = 0\n", count: 99),
+    String(repeating: "# Totals for the report\n", count: 100),
+  ])
+func editsAfterACompleteFirstLineIgnoreATruncatedTrailingHeader(mode: String, earlier: String)
+  async throws
+{
+  let selection = mode == "v" ? "total = 1" : ""
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "long.py", filetype: "python", buffer: 1, window: 1, changedtick: 3, row: 132,
+      column: 0, mode: mode, startLine: 32, code: earlier + selection + "\n\ndef g():",
+      selection: selection, selectionOffset: mode == "v" ? earlier.utf8.count : nil,
+      identifiers: [], openFiles: []))
+  try await PythonSyntax.validate("y = 2", placement: placement)
+  do {
+    try await PythonSyntax.validate("y = )", placement: placement)
+    Issue.record("Malformed Python was accepted before a truncated header")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 132."))
+  }
+}

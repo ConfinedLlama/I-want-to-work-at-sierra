@@ -33,7 +33,7 @@ def selected_source(before, selected, after, reply, clipped):
     edited = before + reply + after
     try:
         ast.parse(original)
-    except SyntaxError as original_error:
+    except SyntaxError:
         # A repair may itself make the whole excerpt parseable.
         try:
             ast.parse(edited)
@@ -59,7 +59,8 @@ def selected_source(before, selected, after, reply, clipped):
         focused = left + reply + right
         # The first visible suite can be missing its header. Keep the actual
         # indentation and account for the added line in any error location.
-        if clipped and start == 0 and isinstance(original_error, IndentationError):
+        code = (line for line in lines if line.strip() and not line.lstrip().startswith("#"))
+        if clipped and start == 0 and next(code, "")[:1].isspace():
             return "if True:\n" + focused, -1
         return focused, start
     return edited, 0

@@ -9,8 +9,8 @@ import textwrap
 import tokenize
 
 
-def statement_starts(lines):
-    """Yield the first row of each independent logical statement."""
+def logical_lines(lines):
+    """Yield each logical line's first row and whether it starts a statement."""
     # Ignore indentation only while tokenizing. A partial initial block can have
     # a dedent to a level we never saw. The parser still gets the original bytes.
     reader = iter(line.lstrip(" \t\f") for line in lines)
@@ -20,63 +20,66 @@ def statement_starts(lines):
             if token.type == tokenize.NEWLINE:
                 at_start = True
             elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
-                if at_start and token.string not in ("elif", "else", "except", "finally"):
-                    yield token.start[0] - 1
+                if at_start:
+                    clause = token.string in ("elif", "else", "except", "finally")
+                    yield token.start[0] - 1, not clause
                 at_start = False
     except tokenize.TokenError as error:
         # A truncated triple-quoted string never yields its first token. Its
-        # opening line can still end the preceding statement. Propagate the
-        # error if the caller needs to check the incomplete statement itself.
+        # opening line can still end the preceding statement.
         row = error.args[1][0] - 1
         if at_start and 0 <= row < len(lines):
-            yield row
-        raise
+            yield row, True
+
+
+def parses(source):
+    try:
+        ast.parse(source)
+    except SyntaxError:
+        return False
+    return True
 
 
 def selected_source(before, selected, after, reply, clipped):
     """Use the complete edited excerpt whenever its original is valid."""
     original = before + selected + after
     edited = before + reply + after
-    try:
-        ast.parse(original)
-    except SyntaxError:
-        # A repair may itself make the whole excerpt parseable.
-        try:
-            ast.parse(edited)
-        except SyntaxError:
-            pass
-        else:
-            return edited, 0
+    # A repair may itself make the whole excerpt parseable.
+    if parses(original) or parses(edited):
+        return edited, 0
 
-        # The excerpt's edges can cut off unrelated statements. Derive bounds
-        # from the original, so the reply cannot move its own syntax boundary.
-        first = before.count("\n")
-        last = first + selected.count("\n")
-        lines = io.StringIO(original).readlines()
-        start, stop = 0, len(lines)
-        # In a clipped class the shallowest visible statements can be sibling
-        # methods. Keep the entire enclosing statement, including continuations.
-        level = None if clipped else 0
-        for row in statement_starts(lines):
-            indent = len(re.match(r"[ \t\f]*", lines[row]).group().expandtabs())
-            if level is None:
-                level = indent
-            if indent > level:
-                continue
-            if row <= first:
-                start, level = row, indent
-            elif row > last:
-                stop = row
-                break
-        left = before[len("".join(lines[:start])):]
+    # The excerpt's edges can cut off unrelated statements. Derive bounds
+    # from the original, so the reply cannot move its own syntax boundary.
+    first = before.count("\n")
+    last = first + selected.count("\n")
+    lines = io.StringIO(original).readlines()
+    start, stops = 0, [len(lines)]
+    # In a clipped class the shallowest visible statements can be sibling
+    # methods. Keep the entire enclosing statement, including continuations.
+    level = None if clipped else 0
+    for row, starts_statement in logical_lines(lines):
+        if row > last:
+            stops.append(row)
+        if not starts_statement:
+            continue
+        indent = len(re.match(r"[ \t\f]*", lines[row]).group().expandtabs())
+        if level is None:
+            level = indent
+        if row <= first and indent <= level:
+            start, level = row, indent
+
+    # The first visible suite can be missing its header. Keep the actual
+    # indentation and account for the added line in any error location.
+    header = "if True:\n" if level else ""
+    left = header + before[len("".join(lines[:start])):]
+    # Drop only as much of the tail as needed. Keeping the rest catches a reply
+    # that breaks the indentation of the code after it.
+    for stop in sorted(stops, reverse=True):
         right = after[:len(after) - len("".join(lines[stop:]))]
         focused = left + reply + right
-        # The first visible suite can be missing its header. Keep the actual
-        # indentation and account for the added line in any error location.
-        if level:
-            return "if True:\n" + focused, start - 1
-        return focused, start
-    return edited, 0
+        if parses(left + selected + right) or parses(focused):
+            break
+    return focused, start - bool(header)
 
 
 def snippet_source(source):
@@ -100,7 +103,7 @@ def main(path):
         ast.parse(source)
     except SyntaxError as error:
         print(max(1, (error.lineno or 1) + offset))
-    except (tokenize.TokenError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         print("invalid")
     else:
         print("ok")

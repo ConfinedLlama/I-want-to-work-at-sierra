@@ -448,3 +448,72 @@ func editsInClippedClassMethodsIgnoreIncompleteSiblings(tail: String) async thro
     }
   }
 }
+
+private func reportPlacement(
+  _ before: String, _ after: String, startLine: Int
+) -> PythonPlacement {
+  PythonPlacement(
+    neovim: EditorContext(
+      file: "report.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: startLine + before.filter { $0 == "\n" }.count,
+      column: before.utf8.reversed().prefix { $0 != 10 }.count, mode: "i", startLine: startLine,
+      code: before + after, selection: "", identifiers: [], openFiles: []))
+}
+
+@Test(
+  arguments: [1, 32],
+  [
+    "    def later(self):", "    def later(self):\n        \"\"\"A long description",
+    "    def later(self):\n        return summarize(", "    @property",
+    "    @property\n    def later(self):", "        return summarize(",
+    "        if total:\n            return total\n        else:",
+  ])
+func editsBelowAVisibleClassHeaderIgnoreAnIncompleteTail(startLine: Int, tail: String)
+  async throws
+{
+  let earlier = startLine == 1 ? "" : "    return 0\n\n"
+  let before = earlier + "class Report:\n    def a(self):\n        total = 1\n        "
+  let placement = reportPlacement(
+    before, "\n        total += 2\n\n" + tail, startLine: startLine)
+  try await PythonSyntax.validate("total += 1", placement: placement)
+  let line = startLine + before.filter { $0 == "\n" }.count
+  do {
+    try await PythonSyntax.validate("total = )", placement: placement)
+    Issue.record("An invalid assignment was accepted inside a method")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line \(line)."))
+  }
+}
+
+@Test(arguments: [1, 32])
+func editsBeforeAnIncompleteTailStillCheckTheFollowingCompleteCode(startLine: Int) async throws {
+  let placement = reportPlacement(
+    "class Report:\n    def a(self):\n        ",
+    "total = 1\n        return total\n\n    def later(self):", startLine: startLine)
+  try await PythonSyntax.validate("count = 0\n        ", placement: placement)
+  // The trailing newline would move the next statement out of the method.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("count = 0\n", placement: placement)
+  }
+}
+
+@Test(arguments: [1, 32])
+func decoratorEditsStayAttachedToTheirDefinition(startLine: Int) async throws {
+  let placement = reportPlacement(
+    "class Report:\n    @mark(\"x\", [",
+    "])\n    def a(self):\n        return 1\n\n    def later(self):", startLine: startLine)
+  try await PythonSyntax.validate("1, 2", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("x = 1", placement: placement)
+  }
+}
+
+@Test func repairsIgnoreAnIncompleteSibling() async throws {
+  let placement = reportPlacement(
+    "class Report:\n    def a(self):\n        total = ",
+    "\n        return total\n\n    def later(self):", startLine: 1)
+  try await PythonSyntax.validate("1", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("1 +", placement: placement)
+  }
+}

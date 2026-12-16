@@ -27,13 +27,13 @@ def statement_starts(lines):
             at_start = False
 
 
-def selected_source(before, selected, after, reply):
+def selected_source(before, selected, after, reply, clipped):
     """Use the complete edited excerpt whenever its original is valid."""
     original = before + selected + after
     edited = before + reply + after
     try:
         ast.parse(original)
-    except SyntaxError:
+    except SyntaxError as original_error:
         # A repair may itself make the whole excerpt parseable.
         try:
             ast.parse(edited)
@@ -56,7 +56,12 @@ def selected_source(before, selected, after, reply):
                 break
         left = before[len("".join(lines[:start])):]
         right = after[:len(after) - len("".join(lines[stop:]))]
-        return left + reply + right, start
+        focused = left + reply + right
+        # The first visible suite can be missing its header. Keep the actual
+        # indentation and account for the added line in any error location.
+        if clipped and start == 0 and isinstance(original_error, IndentationError):
+            return "if True:\n" + focused, -1
+        return focused, start
     return edited, 0
 
 

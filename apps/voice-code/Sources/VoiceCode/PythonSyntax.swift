@@ -63,11 +63,12 @@ struct PythonPlacement: Sendable, Equatable {
       )
     }
     let end = start + fragment.selection.utf8.count
-    let data = try JSONEncoder().encode([
+    let data = try JSONSerialization.data(withJSONObject: [
       "before": String(decoding: copy[..<start], as: UTF8.self),
       "selected": fragment.selection,
       "after": String(decoding: copy[end...], as: UTF8.self),
       "reply": reply,
+      "clipped": fragment.startLine > 1,
     ])
     return (data, fragment.startLine)
   }

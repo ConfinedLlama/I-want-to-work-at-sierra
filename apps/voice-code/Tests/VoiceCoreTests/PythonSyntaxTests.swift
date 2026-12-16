@@ -183,6 +183,10 @@ private func neovimPlacement(mode: String, line: String, column: Int) -> PythonP
   }
 }
 
+private struct ParserEdit: Decodable {
+  let before, selected, after, reply: String
+}
+
 @Test func inlineEditsCheckTheExactByteColumnAndKeepTheSuffix() async throws {
   let prefix = "    return {'猫': 1, "
   let placement = neovimPlacement(mode: "i", line: prefix + "}", column: prefix.utf8.count)
@@ -205,9 +209,9 @@ private func neovimPlacement(mode: String, line: String, column: Int) -> PythonP
     let end = PythonPlacement(neovim: context)
     try await PythonSyntax.validate(" * 2", placement: end)
     let copy = try end.input(for: " * 2")
-    let parts = try JSONDecoder().decode([String: String].self, from: copy.data)
-    #expect(parts["before"]?.utf8.elementsEqual((base + name).utf8) == true)
-    #expect(parts["after"] == "")
+    let parts = try JSONDecoder().decode(ParserEdit.self, from: copy.data)
+    #expect(parts.before.utf8.elementsEqual((base + name).utf8))
+    #expect(parts.after == "")
   }
 }
 
@@ -248,11 +252,11 @@ private func selectedEntry() -> EditorContext {
     placement: placement)
   #expect(reply.code == fragment)
   let input = try placement.input(for: reply.code)
-  let parts = try JSONDecoder().decode([String: String].self, from: input.data)
-  #expect(parts["before"] == "label = '🐍'\ndata = {'猫': 1, ")
-  #expect(parts["after"] == "}")
-  #expect(parts["selected"] == "'猫': 1,")
-  #expect(parts["reply"] == fragment)
+  let parts = try JSONDecoder().decode(ParserEdit.self, from: input.data)
+  #expect(parts.before == "label = '🐍'\ndata = {'猫': 1, ")
+  #expect(parts.after == "}")
+  #expect(parts.selected == "'猫': 1,")
+  #expect(parts.reply == fragment)
   #expect(input.firstLine == 31)
   do {
     _ = try await Models.code(
@@ -348,5 +352,30 @@ func visualEditsRespectPythonLogicalLines(incomplete: String) async throws {
       try await PythonSyntax.validate("answer = 42", placement: placement)
     }
     try await PythonSyntax.validate("'answer': 42", placement: placement)
+  }
+}
+
+@Test func editsInsideLongFunctionsKeepTheEnclosingIndentation() async throws {
+  // The 100-line lookback cannot include the start of a 132-line function.
+  func insertion(startLine: Int) -> PythonPlacement {
+    let earlier = String(repeating: "    count = 0\n", count: 100)
+    return PythonPlacement(
+      neovim: EditorContext(
+        file: "long.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+        row: startLine + 100, column: "    values = [".utf8.count, mode: "i",
+        startLine: startLine, code: earlier + "    values = []\n    return values",
+        selection: "", identifiers: [], openFiles: []))
+  }
+  let clipped = insertion(startLine: 32)
+  try await PythonSyntax.validate("count", placement: clipped)
+  do {
+    try await PythonSyntax.validate("count = 2", placement: clipped)
+    Issue.record("An assignment was accepted inside a list")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 132"))
+  }
+  // An indented first line of the actual file still has no enclosing block.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("count", placement: insertion(startLine: 1))
   }
 }

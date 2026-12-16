@@ -77,6 +77,7 @@ def selected_source(before, selected, after, reply, clipped):
     # Decide how much context to keep independently of the reply. A bare name
     # can stand in for an expression, assignment target or statement. A header
     # keeps an existing indented body attached when repairing its first line.
+    # Only a definition can follow a decorator, so try a function in both forms.
     probes = (selected, "_", "if True:", "def _(): pass", "def _():")
     for stop in sorted(stops, reverse=True):
         right = after[:len(after) - len("".join(lines[stop:]))]

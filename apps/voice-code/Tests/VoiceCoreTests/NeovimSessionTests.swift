@@ -225,3 +225,48 @@ import Testing
     #expect(try await Neovim.capture(settings: model.settings) == original)
   }
 }
+
+@MainActor @Test func inlinePythonChecksProtectTheActualNeovimBuffer() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("mapping.py")
+  try "{}\n".write(to: file, atomically: true, encoding: .utf8)
+  let server = try await ReadinessHTTPFixture.start(
+    body: #"{"message":{"content":"{\"code\":\"x = 2\",\"question\":\"\"}"}}"#,
+    nextBodies: [#"{"message":{"content":"{\"code\":\"'answer': 42\",\"question\":\"\"}"}}"#])
+  defer { server.stop() }
+  let settings = Settings(
+    whisper: "", model: "", ollama: server.address, codingModel: "fixture",
+    nvim: LocalInstallation().executable("nvim"),
+    socket: folder.appendingPathComponent("voice.sock").path, useContext: true)
+
+  try await withEditor(settings: settings, file: file) {
+    let context = try await Neovim.capture(settings: settings)
+    try #require(context.mode == "n" && context.column == 0 && context.code == "{}")
+    func insertEntry() async throws {
+      _ = try await PipelineCoordinator.run(
+        transcript: "add the answer", mode: .python, intent: .insert,
+        generate: {
+          try await Models.code(
+            instruction: $0, settings: settings, context: context, selectedText: "",
+            placement: PythonPlacement(neovim: context))
+        },
+        deliver: { try await Neovim.insert($0, context: context, settings: settings) })
+    }
+
+    // A standalone assignment would produce the invalid expression {x = 2}.
+    do {
+      try await insertEntry()
+      Issue.record("An assignment was inserted into a dictionary")
+    } catch {
+      #expect(error.localizedDescription.contains("Neovim excerpt near line 1"))
+    }
+    let unchanged = try await Neovim.capture(settings: settings)
+    try #require(unchanged == context)
+    try await insertEntry()
+    let updated = try await Neovim.capture(settings: settings)
+    #expect(updated.code == "{'answer': 42}")
+  }
+}

@@ -174,9 +174,52 @@ private func neovimPlacement(mode: String, line: String, column: Int) -> PythonP
     try await PythonSyntax.validate(
       "    x = 1\n    y = 2", placement: neovimPlacement(mode: "i", line: "    ", column: 4))
   }
+  // At the end of an expression this produces a valid chained assignment.
+  try await PythonSyntax.validate(
+    reply, placement: neovimPlacement(mode: "i", line: "    z = ", column: 8))
   await #expect(throws: VoiceError.self) {
     try await PythonSyntax.validate(
-      reply, placement: neovimPlacement(mode: "i", line: "    z = ", column: 8))
+      reply, placement: neovimPlacement(mode: "i", line: "    z + ", column: 8))
+  }
+}
+
+@Test func inlineEditsCheckTheExactByteColumnAndKeepTheSuffix() async throws {
+  let prefix = "    return {'猫': 1, "
+  let placement = neovimPlacement(mode: "i", line: prefix + "}", column: prefix.utf8.count)
+  try await PythonSyntax.validate("'dogs': 2", placement: placement)
+  // The same text would be valid alone but is missing a key in this dictionary.
+  do {
+    try await PythonSyntax.validate("dogs = 2", placement: placement)
+    Issue.record("An invalid insertion reached the editor")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 2"))
+    #expect(!error.localizedDescription.contains("dogs"))
+  }
+  // In Normal mode a paste follows the whole cursor character, even at EOF.
+  for name in ["café", "cafe\u{301}"] {
+    let base = "label = '🐍'\nreturn_value = "
+    let context = EditorContext(
+      file: "totals.py", filetype: "python", buffer: 1, window: 1001, changedtick: 3, row: 32,
+      column: "return_value = caf".utf8.count, mode: "n", startLine: 31,
+      code: base + name, selection: "", identifiers: [], openFiles: [])
+    let end = PythonPlacement(neovim: context)
+    try await PythonSyntax.validate(" * 2", placement: end)
+    let copy = try end.input(for: " * 2")
+    let parts = try JSONDecoder().decode([String: String].self, from: copy.data)
+    #expect(parts["before"]?.utf8.elementsEqual((base + name).utf8) == true)
+    #expect(parts["after"] == "")
+  }
+}
+
+@Test func inlineEditsNeverGuessAtInvalidByteColumns() async {
+  for column in [-1, 5, 20, Int.max] {
+    let placement = neovimPlacement(mode: "i", line: "    猫", column: column)
+    await #expect(throws: VoiceError.self) {
+      try await PythonSyntax.validate("x", placement: placement) { _ in
+        Issue.record("Unlocatable cursor positions must fail before parsing")
+        return "ok"
+      }
+    }
   }
 }
 
@@ -292,4 +335,18 @@ func visualEditsRespectPythonLogicalLines(incomplete: String) async throws {
   }
   let literal = placement("message = '''\n", "hello", "\n'''\nresult = message")
   try await PythonSyntax.validate("a note with ) and ]", placement: literal)
+}
+
+@Test func blankContinuationLinesRetainExpressionContext() async throws {
+  for mode in ["n", "i"] {
+    let placement = PythonPlacement(
+      neovim: EditorContext(
+        file: "values.py", filetype: "python", buffer: 1, window: 1, changedtick: 3, row: 2,
+        column: 0, mode: mode, startLine: 1, code: "lookup = {\n\n}", selection: "",
+        identifiers: [], openFiles: []))
+    await #expect(throws: VoiceError.self) {
+      try await PythonSyntax.validate("answer = 42", placement: placement)
+    }
+    try await PythonSyntax.validate("'answer': 42", placement: placement)
+  }
 }

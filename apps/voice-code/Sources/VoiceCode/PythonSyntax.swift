@@ -11,20 +11,32 @@ struct PythonPlacement: Sendable, Equatable {
   init() {}
 
   init(neovim context: EditorContext) {
-    // A characterwise selection replaces part of a line, which cannot parse on its own.
-    if context.mode == "v" {
+    // A blank line may itself be inside a list or dictionary. Check the whole
+    // edit even when the cursor has no neighboring text on that line.
+    let cursor = context.mode == "i" || context.mode == "n"
+    if context.mode == "v" || (cursor && context.filetype == "python") {
       fragment = context
-      return
+    } else if cursor, let prefix = Self.linePrefix(context),
+      prefix.allSatisfy({ $0 == " " || $0 == "\t" })
+    {
+      // A non-Python document may still be receiving an indented code block.
+      indent = String(prefix)
     }
-    guard context.mode == "i" || context.mode == "n" else { return }
+  }
+
+  private static func linePrefix(_ context: EditorContext) -> Substring? {
+    guard context.startLine > 0, context.row >= context.startLine else { return nil }
     let lines = context.code.split(separator: "\n", omittingEmptySubsequences: false)
     let index = context.row - context.startLine
-    guard lines.indices.contains(index), context.column >= 0 else { return }
-    // Insert mode pastes at the cursor and Normal mode pastes after the cursor character.
-    let width = context.column + (context.mode == "n" ? 1 : 0)
-    let before = lines[index].utf8.prefix(width)
-    guard before.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) else { return }
-    indent = String(decoding: before, as: UTF8.self)
+    guard lines.indices.contains(index) else { return nil }
+    let line = lines[index]
+    guard context.column >= 0, context.column <= line.utf8.count else { return nil }
+    let byte = line.utf8.index(line.startIndex, offsetBy: context.column)
+    guard let cursor = String.Index(byte, within: line) else { return nil }
+    // Neovim reports byte columns. Normal mode pastes after the entire
+    // character under the cursor, while Insert mode pastes immediately before it.
+    let start = context.mode == "n" && cursor != line.endIndex ? line.index(after: cursor) : cursor
+    return line[..<start]
   }
 
   /// Keep the original and proposed text separate so the checker can identify
@@ -32,11 +44,22 @@ struct PythonPlacement: Sendable, Equatable {
   func input(for reply: String) throws -> (data: Data, firstLine: Int) {
     guard let fragment else { return (Data((indent + reply).utf8), 1) }
     let copy = Data(fragment.code.utf8)
-    guard let start = fragment.selectionOffset, copy.indices.contains(start),
-      !fragment.selection.isEmpty, copy[start...].starts(with: fragment.selection.utf8)
-    else {
+    let start: Int
+    if fragment.mode == "v" {
+      guard let offset = fragment.selectionOffset, copy.indices.contains(offset),
+        !fragment.selection.isEmpty, copy[offset...].starts(with: fragment.selection.utf8)
+      else {
+        throw VoiceError.message(
+          "Cannot locate the selection in the Neovim excerpt. Select complete lines and retry. Nothing was inserted."
+        )
+      }
+      start = offset
+    } else if fragment.selection.isEmpty, let prefix = Self.linePrefix(fragment) {
+      // A cursor insertion replaces zero bytes, including at the end of the excerpt.
+      start = fragment.code.utf8.distance(from: fragment.code.startIndex, to: prefix.endIndex)
+    } else {
       throw VoiceError.message(
-        "Cannot locate the selection in the Neovim excerpt. Select complete lines and retry. Nothing was inserted."
+        "Cannot locate the cursor in the Neovim excerpt. Move the cursor and retry. Nothing was inserted."
       )
     }
     let end = start + fragment.selection.utf8.count

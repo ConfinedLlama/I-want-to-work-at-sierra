@@ -517,3 +517,42 @@ func decoratorEditsStayAttachedToTheirDefinition(startLine: Int) async throws {
     try await PythonSyntax.validate("1 +", placement: placement)
   }
 }
+
+@Test(arguments: [1, 32], ["loop", "expression", "visual"])
+func repairingAnIncompleteLineCannotHideBrokenFollowingCode(startLine: Int, kind: String)
+  async throws
+{
+  let loop = kind == "loop"
+  let selected = kind == "visual" ? "?" : ""
+  let before =
+    "def tally(xs):\n    total = 0\n" + (loop ? "    for x in xs:\n        " : "    total = ")
+  let after = "\n    return total\n" + (startLine == 1 ? "" : "\ndef later():")
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "tally.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: startLine + (loop ? 3 : 2), column: loop ? 8 : 12,
+      mode: selected.isEmpty ? "i" : "v", startLine: startLine, code: before + selected + after,
+      selection: selected, selectionOffset: selected.isEmpty ? nil : before.utf8.count,
+      identifiers: [], openFiles: []))
+  let repair = loop ? "total += x" : "1"
+  try await PythonSyntax.validate(repair, placement: placement)
+  // Dedenting the second line of the reply breaks the existing return statement.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(repair + "\nprint(total)", placement: placement)
+  }
+}
+
+@Test(arguments: [1, 32])
+func repairingAHeaderKeepsItsIndentedBody(startLine: Int) async throws {
+  let prefix = "def tally(xs):\n    "
+  let tail = "\n        return 1\n    return 0\n" + (startLine == 1 ? "" : "\ndef later():")
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "tally.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: startLine + 1, column: 4, mode: "v", startLine: startLine, code: prefix + "?" + tail,
+      selection: "?", selectionOffset: prefix.utf8.count, identifiers: [], openFiles: []))
+  try await PythonSyntax.validate("if xs:", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("print(xs)", placement: placement)
+  }
+}

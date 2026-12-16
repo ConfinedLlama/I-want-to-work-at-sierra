@@ -72,15 +72,16 @@ def selected_source(before, selected, after, reply, clipped):
     # indentation and account for the added line in any error location.
     header = "if True:\n" if level else ""
     left = header + before[len("".join(lines[:start])):]
-    # Keep the longest tail that parses with the original or the reply, to catch
-    # a reply that breaks the code after it. If the original is incomplete at the
-    # cursor, only the reply can end the search, and complete lines may be dropped.
+    # Decide how much context to keep independently of the reply. A bare name
+    # can stand in for an expression, assignment target or statement. A header
+    # keeps an existing indented body attached when repairing its first line.
+    probes = (selected, "_", "if True:")
     for stop in sorted(stops, reverse=True):
         right = after[:len(after) - len("".join(lines[stop:]))]
-        focused = left + reply + right
-        if parses(left + selected + right) or parses(focused):
-            break
-    return focused, start - bool(header)
+        if any(parses(left + probe + right) for probe in probes):
+            return left + reply + right, start - bool(header)
+    # No reliable boundary. Validate the proposed repair against all later lines.
+    return left + reply + after, start - bool(header)
 
 
 def snippet_source(source):

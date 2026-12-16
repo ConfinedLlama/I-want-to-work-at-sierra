@@ -24,18 +24,20 @@ public enum SpeechInput {
 
   /// Both microphone and imported audio reach this boundary as 16 kHz mono WAV.
   public static func transcribe(
-    audio: URL, recognize: (_ offsetMilliseconds: Int) async throws -> String
+    audio: URL,
+    recognize: (_ offsetMilliseconds: Int, _ durationMilliseconds: Int?) async throws -> String
   ) async throws -> String {
     try Task.checkCancellation()
-    guard let offset = try recognitionOffset(audio) else { throw noSpeech }
+    guard let range = try recognitionRange(audio) else { throw noSpeech }
     try Task.checkCancellation()
-    let text = try await recognize(offset).trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = try await recognize(range.offset, range.duration).trimmingCharacters(
+      in: .whitespacesAndNewlines)
     try Task.checkCancellation()
     guard !text.isEmpty, text != "[BLANK_AUDIO]" else { throw noSpeech }
     return text
   }
 
-  private static func recognitionOffset(_ url: URL) throws -> Int? {
+  private static func recognitionRange(_ url: URL) throws -> (offset: Int, duration: Int?)? {
     let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
     let format = file.processingFormat
     guard format.sampleRate == 16000, format.channelCount == 1,
@@ -76,8 +78,41 @@ public enum SpeechInput {
       activeWindows = active ? activeWindows + 1 : 0
       if activeWindows == 3, let firstSound {
         // At 16 kHz each millisecond holds 16 frames. Keep one second of pre-roll.
-        return max(0, Int(firstSound / 16) - 1_000)
+        let offset = max(0, Int(firstSound / 16) - 1_000)
+        return (offset, try recognitionDuration(file, offset: offset))
       }
+    }
+    return nil
+  }
+
+  // Whisper can invent words in a silent final segment. Look backwards only
+  // through the constant suffix, keeping quiet sounds and all internal pauses.
+  private static func recognitionDuration(_ file: AVAudioFile, offset: Int) throws -> Int? {
+    let second: AVAudioFramePosition = 16_000
+    guard file.length > second,
+      let buffer = AVAudioPCMBuffer(
+        pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(second)),
+      let samples = buffer.floatChannelData?[0]
+    else { return nil }
+    var end = file.length
+    var finalLevel: Float = 0
+    while end > 0 {
+      try Task.checkCancellation()
+      let start = max(0, end - second)
+      let count = AVAudioFrameCount(end - start)
+      file.framePosition = start
+      try file.read(into: buffer, frameCount: count)
+      guard buffer.frameLength == count else { return nil }
+      let chunk = UnsafeBufferPointer(start: samples, count: Int(count))
+      if end == file.length { finalLevel = chunk[chunk.count - 1] }
+      if let index = chunk.lastIndex(where: { $0 != finalLevel }) {
+        // Keep one second after the last change. Whisper uses 10 ms steps
+        // and measures duration relative to the start offset.
+        let padded = start + AVAudioFramePosition(index + 1) + second
+        let endMilliseconds = Int((padded + 159) / 160) * 10
+        return endMilliseconds * 16 < file.length ? endMilliseconds - offset : nil
+      }
+      end = start
     }
     return nil
   }

@@ -67,7 +67,7 @@ private func silentInputDoesNotLaunchWhisper(_ fixture: SilentFixture) async thr
   let url = try recording(fixture.samples)
   defer { try? FileManager.default.removeItem(at: url) }
   do {
-    _ = try await SpeechInput.transcribe(audio: url) { _ in
+    _ = try await SpeechInput.transcribe(audio: url) { _, _ in
       Issue.record("Silent audio must be rejected before running Whisper")
       return "Thank you."
     }
@@ -82,7 +82,7 @@ private func silentInputDoesNotLaunchWhisper(_ fixture: SilentFixture) async thr
   let signal: [Int16] = (0..<2400).map { Int16(100 * sin(Double($0) * 0.1)) }
   let url = try recording(Array(repeating: 0, count: 160015) + signal)
   defer { try? FileManager.default.removeItem(at: url) }
-  let text = try await SpeechInput.transcribe(audio: url) { _ in "  Thank you.\n" }
+  let text = try await SpeechInput.transcribe(audio: url) { _, _ in "  Thank you.\n" }
   #expect(text == "Thank you.")
 }
 
@@ -91,14 +91,14 @@ func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async th
   let url = try recording((0..<16000).map { $0.isMultiple(of: 2) ? 1000 : -1000 })
   defer { try? FileManager.default.removeItem(at: url) }
   await #expect(throws: VoiceError.self) {
-    try await SpeechInput.transcribe(audio: url) { _ in transcript }
+    try await SpeechInput.transcribe(audio: url) { _, _ in transcript }
   }
 }
 
 @Test func cancelledSpeechInputNeverOpensAudioOrRunsWhisper() async {
   let work = Task {
     withUnsafeCurrentTask { $0?.cancel() }
-    return try await SpeechInput.transcribe(audio: URL(filePath: "/missing.wav")) { _ in
+    return try await SpeechInput.transcribe(audio: URL(filePath: "/missing.wav")) { _, _ in
       Issue.record("A cancelled input must not run Whisper")
       return "late transcript"
     }
@@ -106,36 +106,42 @@ func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async th
   await #expect(throws: CancellationError.self) { try await work.value }
 }
 
-@Test func whisperSkipsOnlyConstantSamplesBeforeTheFirstSound() async throws {
+private func whisperRange(_ samples: [Int16]) async throws -> String {
   let files = FileManager.default
   let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try files.createDirectory(
     at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   defer { try? files.removeItem(at: directory) }
   let executable = directory.appendingPathComponent("stand-in whisper")
-  // Echo the actual CLI start offset. No model download or microphone is needed.
+  // Echo the CLI offset and optional duration. No model or microphone is needed.
   try """
   #!/bin/sh
   set -eu
   offset=0
+  duration=
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -ot) shift; offset=$1 ;;
+      -d) shift; duration=",$1" ;;
       -of) shift; output=$1 ;;
     esac
     shift
   done
-  printf '%s' "$offset" > "$output.txt"
+  printf '%s%s' "$offset" "$duration" > "$output.txt"
   """.write(to: executable, atomically: true, encoding: .utf8)
   try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
   let settings = Settings(
     whisper: executable.path, model: executable.path, ollama: "", codingModel: "",
     nvim: "", socket: "", useContext: false)
+  let url = try recording(samples)
+  defer { try? files.removeItem(at: url) }
+  return try await Models.transcribe(audio: url, settings: settings, context: nil)
+}
+
+@Test func whisperSkipsOnlyConstantSamplesBeforeTheFirstSound() async throws {
   let signal: [Int16] = (0..<2400).map { Int16(100 * sin(Double($0) * 0.1)) }
   func start(_ lead: [Int16]) async throws -> String {
-    let url = try recording(lead + signal)
-    defer { try? files.removeItem(at: url) }
-    return try await Models.transcribe(audio: url, settings: settings, context: nil)
+    try await whisperRange(lead + signal)
   }
   // A thirty-second pause should leave one second of pre-roll.
   var leading = Array(repeating: Int16(0), count: 30 * 16000)
@@ -153,4 +159,20 @@ func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async th
   leading[500] = 1
   #expect(try await start(leading) == "0")
   #expect(try await start(Array(repeating: 0, count: 8000)) == "0")
+}
+
+@Test func whisperOmitsSilentTailsWithoutCuttingQuietEndingsOrPauses() async throws {
+  let signal: [Int16] = (0..<1600).map { $0.isMultiple(of: 2) ? 100 : -100 }
+  let silence = Array(repeating: Int16(0), count: 30 * 16000)
+  let offset = Array(repeating: Int16(-200), count: 30 * 16000)
+  // The CLI duration starts at the requested offset. Keep the 100 ms signal
+  // and one second on each available side.
+  #expect(try await whisperRange(signal + silence) == "0,1100")
+  #expect(try await whisperRange(silence + signal + offset) == "29000,2100")
+  #expect(try await whisperRange(signal + silence.prefix(8000)) == "0")
+  // A single quiet sample after a long pause must extend the duration.
+  // Round up to the next 10 ms so even the end of a partial window survives.
+  let quietEnding = signal + silence + [1]
+  #expect(try await whisperRange(quietEnding + silence) == "0,31110")
+  #expect(try await whisperRange(quietEnding) == "0")
 }

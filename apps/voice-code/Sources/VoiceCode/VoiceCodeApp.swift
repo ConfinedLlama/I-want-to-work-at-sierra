@@ -39,6 +39,9 @@ struct MenuContents: View {
     Text("\(model.mode.rawValue) · \(model.statusTitle)")
     Button(model.phase == .recording ? "Finish recording" : "Record") { model.toggle() }
       .disabled(model.busy && model.phase != .recording)
+    if model.canRecordAnswer {
+      Button("Record answer") { model.recordAnswer() }
+    }
     if model.canCancel {
       Button("Cancel") { model.cancelOperation() }
     }
@@ -126,7 +129,9 @@ struct Dashboard: View {
           }.pickerStyle(.segmented).frame(maxWidth: 260, alignment: .leading).disabled(model.busy)
           Spacer()
           Button(
-            model.phase == .recording ? "Finish recording" : "Record preview",
+            model.phase == .recording
+              ? "Finish recording"
+              : model.pendingQuestion == nil ? "Record preview" : "Record new preview",
             systemImage: model.phase == .recording ? "stop.fill" : "mic"
           ) { model.toggle(deliver: false) }
           .buttonStyle(.borderedProminent).disabled(model.busy && model.phase != .recording)
@@ -178,10 +183,16 @@ struct Dashboard: View {
             Button("Update preview", systemImage: "sparkles") { model.answerQuestion() }
               .buttonStyle(.borderedProminent)
               .disabled(model.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Record answer", systemImage: "mic") { model.recordAnswer() }
+              .disabled(!model.canRecordAnswer)
+              .accessibilityIdentifier("recordAnswer")
+              .help("Clear the answer field to record a new answer and update the preview.")
             Button("Dismiss") { model.dismissQuestion() }
           }
-          Text("Uses the original instruction and context. The reply stays here for you to copy.")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Text(
+            "Type an answer or record one and choose Finish recording. The reply uses the original context and stays here for you to copy."
+          )
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.disabled(model.busy)
       }
       card {
@@ -399,7 +410,7 @@ struct RecordingOverlay: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 6) {
         HStack {
-          Text("\(model.phase.rawValue) · \(model.mode.rawValue)").font(.headline)
+          Text("\(model.phase.rawValue) · \(model.recordingLabel)").font(.headline)
           Spacer(minLength: 4)
           if model.phase == .recording {
             Text(model.recordingTime).monospacedDigit()

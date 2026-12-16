@@ -206,3 +206,104 @@ private struct SentInstruction: Decodable {
   #expect(model.result == "new message")
   #expect(server.requests.count == 1)
 }
+
+@MainActor private final class AnswerRecorder: RecordingDevice {
+  var isRecording = false
+  var reachedLimit: Bool { false }
+  var level: Float { 0 }
+  var cleanups = 0
+  let audio: URL
+  init(audio: URL) { self.audio = audio }
+  func start(limit: TimeInterval) async throws { isRecording = true }
+  func stop() throws -> URL {
+    isRecording = false
+    return audio
+  }
+  func cleanup() {
+    isRecording = false
+    cleanups += 1
+  }
+}
+
+@MainActor @Test func spokenAnswersUseTheOriginalQuestionAndOnlyUpdateThePreview() async throws {
+  let server = try await ReadinessHTTPFixture.start(
+    body: firstQuestion, nextBodies: ["malformed", completed])
+  defer { server.stop() }
+  let audio = try recording((0..<2400).map { $0.isMultiple(of: 2) ? 100 : -100 })
+  let executable = audio.deletingPathExtension()
+  defer {
+    try? FileManager.default.removeItem(at: audio)
+    try? FileManager.default.removeItem(at: executable)
+  }
+  try """
+  #!/bin/sh
+  set -eu
+  while [ "$1" != "-of" ]; do shift; done
+  printf 'User count.' > "$2.txt"
+  """.write(to: executable, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+  let device = AnswerRecorder(audio: audio)
+  var notices: [VoiceNotice] = []
+  let model = AppModel(
+    captureTarget: {
+      Issue.record("A spoken answer read a focused field")
+      return nil
+    },
+    recorder: device, announce: { notices.append($0) }, presentOverlay: { _ in })
+  model.mode = .python
+  model.settings.useContext = false
+  model.settings.ollama = server.address
+  model.settings.codingModel = "fixture"
+  model.settings.whisper = executable.path
+  model.settings.model = audio.path
+  model.recordAnswer()
+  #expect(!model.busy)
+  model.input = "increment count"
+  model.tryInstruction()
+  try await waitForPreview(model)
+  try #require(model.pendingQuestion?.question == "Which count?")
+  model.answer = "unfinished draft"
+  #expect(model.statusTitle == "Answer needed")
+  model.recordAnswer()
+  #expect(!model.busy && model.answer == "unfinished draft")
+  model.answer = ""
+  model.settings.ollama = "invalid"
+  model.destination = .neovim
+  model.settings.nvim = ""
+  model.mode = .dictation
+  for cancel in [true, false] {
+    model.recordAnswer()
+    let deadline = ContinuousClock.now + .seconds(3)
+    while model.phase == .preparingRecording && ContinuousClock.now < deadline {
+      await Task.yield()
+    }
+    try #require(model.phase == .recording && model.recordingLabel == "Answer")
+    #expect(!model.canRecordAnswer)
+    if cancel {
+      model.cancelOperation()
+      #expect(model.answer.isEmpty)
+      #expect(server.requests.count == 1)
+    } else {
+      model.shortcut(.record, down: true, time: 4)
+      model.shortcut(.record, down: false, time: 4.1)
+    }
+    try await waitForPreview(model)
+    #expect(model.pendingQuestion?.history.isEmpty == true)
+    #expect(model.transcript == "increment count")
+  }
+  #expect(device.cleanups == 2)
+  #expect(model.isError && model.answer == "User count.")
+  #expect(model.result.isEmpty)
+  #expect(notices == [.clarify, .cancelled, .transcribing, .failed])
+  model.answerQuestion()
+  try await waitForPreview(model)
+  let sent = try SentInstruction.last(in: server)
+  #expect(sent.instruction == "increment count")
+  #expect(
+    sent.clarifications == [ClarificationTurn(question: "Which count?", answer: "User count.")])
+  #expect(model.result == "user_count += 2")
+  #expect(model.targetName == "Preview only")
+  #expect(model.statusTitle == "Ready")
+  #expect(model.mode == .dictation)
+  #expect(notices.last == .preview)
+}

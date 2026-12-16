@@ -88,7 +88,11 @@ enum VoiceNotice: String {
   private var capturedSettings: Settings?
   private var capturedMode: VoiceMode = .dictation
   private var capturedDestination: Destination = .focusedApp
-  private var shouldDeliver = true
+  private enum RecordingPurpose { case insert, preview, answer }
+  private var recordingPurpose: RecordingPurpose = .preview
+  var recordingLabel: String {
+    recordingPurpose == .answer ? "Answer" : capturedMode.rawValue
+  }
   private var overlay: NSPanel?
   private var operation: Task<Void, Never>?
   private let captureTarget: @MainActor () -> PasteTarget?
@@ -114,8 +118,9 @@ enum VoiceNotice: String {
   }
   var busy: Bool { phase != .ready }
   var statusTitle: String {
-    guard !busy, isError else { return phase.rawValue }
-    return connectionFailed ? "Check Neovim" : "Needs attention"
+    if busy { return phase.rawValue }
+    if isError { return connectionFailed ? "Check Neovim" : "Needs attention" }
+    return pendingQuestion == nil ? phase.rawValue : "Answer needed"
   }
 
   private func clearUnusedConnectionError() {
@@ -182,9 +187,27 @@ enum VoiceNotice: String {
       cancelOperation()
       return
     }
+    startRecording(deliver ? .insert : .preview)
+  }
+
+  var canRecordAnswer: Bool {
+    !busy && pendingQuestion != nil
+      && answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  func recordAnswer() {
+    guard canRecordAnswer else { return }
+    holdStartedAt = nil
+    startRecording(.answer)
+  }
+
+  private func startRecording(_ purpose: RecordingPurpose) {
     guard !busy else { return }
-    target = deliver && destination == .focusedApp ? captureTarget() : nil
-    if deliver && destination == .neovim {
+    recordingPurpose = purpose
+    target = purpose == .insert && destination == .focusedApp ? captureTarget() : nil
+    if purpose == .answer {
+      targetName = "Python answer · Preview only"
+    } else if purpose == .insert && destination == .neovim {
       targetName = "Connected Neovim"
     } else {
       targetName = target?.app.localizedName ?? "Preview only"
@@ -192,17 +215,22 @@ enum VoiceNotice: String {
     capturedSettings = settings
     capturedMode = mode
     capturedDestination = destination
-    shouldDeliver = deliver
-    context = nil
-    contextNotice = nil
+    if purpose != .answer {
+      context = nil
+      contextNotice = nil
+    }
     phase = .preparingRecording
     isError = false
-    message = "Preparing microphone and context..."
+    message =
+      purpose == .answer
+      ? "Preparing to record your answer..." : "Preparing microphone and context..."
     let currentSettings = settings
     operation = Task { [self] in
       do {
-        try await loadContext(settings: currentSettings, destination: capturedDestination)
-        if shouldDeliver, capturedDestination == .neovim, let context {
+        if purpose != .answer {
+          try await loadContext(settings: currentSettings, destination: capturedDestination)
+        }
+        if purpose == .insert, capturedDestination == .neovim, let context {
           let file =
             context.file.isEmpty
             ? "Unnamed buffer" : URL(fileURLWithPath: context.file).lastPathComponent
@@ -214,10 +242,14 @@ enum VoiceNotice: String {
         seconds = 0
         level = 0
         let started = recordingClock()
-        message =
-          contextNotice == nil
-          ? "Listening. Release a hold or tap the shortcut again to finish."
-          : "Listening without Neovim context. Release a hold or tap again to finish."
+        if purpose == .answer {
+          message = "Listening for your answer. Finish recording to update the preview."
+        } else {
+          message =
+            contextNotice == nil
+            ? "Listening. Release a hold or tap the shortcut again to finish."
+            : "Listening without Neovim context. Release a hold or tap again to finish."
+        }
         presentOverlay(self)
         meter = Task { [weak self] in
           while !Task.isCancelled {
@@ -291,11 +323,18 @@ enum VoiceNotice: String {
           overlay?.orderOut(nil)
         }
         do {
-          let text = try await Models.transcribe(
-            audio: audio, settings: settings, context: context)
+          let hints = recordingPurpose == .answer ? pendingQuestion?.context : context
+          let text = try await Models.transcribe(audio: audio, settings: settings, context: hints)
           try Task.checkCancellation()
+          if recordingPurpose == .answer {
+            answer = text
+            if let original = pendingQuestion, let reply = checkedAnswer() {
+              try await updatePreview(original, with: reply)
+            }
+            return
+          }
           beginRequest(text)
-          try await generateAndDeliver(settings: settings, deliver: shouldDeliver)
+          try await generateAndDeliver(settings: settings, deliver: recordingPurpose == .insert)
         } catch { fail(error) }
       }
     } catch {
@@ -492,47 +531,55 @@ enum VoiceNotice: String {
     isError = false
   }
 
-  func answerQuestion() {
-    guard !busy, let original = pendingQuestion else { return }
+  private func checkedAnswer() -> String? {
     let reply = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !reply.isEmpty else { return }
+    guard !reply.isEmpty else { return nil }
     guard reply.utf8.count <= 2048 else {
       message = "Shorten your answer to 2,048 bytes or fewer."
       isError = true
-      return
+      return nil
     }
+    return reply
+  }
+
+  func answerQuestion() {
+    guard !busy, let original = pendingQuestion, let reply = checkedAnswer() else { return }
     phase = .generating
-    message = "Updating the Python preview..."
-    isError = false
     operation = Task {
       defer {
         operation = nil
         phase = .ready
       }
-      do {
-        // The user is now in VoiceCode. Never paste into the previous field or editor.
-        var next = original
-        let output = try await next.respond(reply)
-        try Task.checkCancellation()
-        // The pending question keeps its original snapshot. A later connection
-        // check may already be showing a different session in the workspace.
-        transcript = original.instruction
-        targetName = "Preview only"
-        clearQuestion()
-        if output.clarification.isEmpty {
-          result = output.code
-          message = "Ready to copy. Preview does not insert text."
-          announce(.preview)
-        } else if next.history.count < 3 {
-          pendingQuestion = next
-          message = "One more detail is needed."
-          announce(.clarify)
-        } else {
-          message = "The model still needs more detail. Try a new instruction with the exact names."
-          isError = true
-          announce(.failed)
-        }
-      } catch { fail(error) }
+      do { try await updatePreview(original, with: reply) } catch { fail(error) }
+    }
+  }
+
+  private func updatePreview(_ original: PythonQuestion, with reply: String) async throws {
+    try Task.checkCancellation()
+    phase = .generating
+    message = "Updating the Python preview..."
+    isError = false
+    // The user is now in VoiceCode. Never paste into the previous field or editor.
+    var next = original
+    let output = try await next.respond(reply)
+    try Task.checkCancellation()
+    // The pending question keeps its original snapshot. A later connection
+    // check may already be showing a different session in the workspace.
+    transcript = original.instruction
+    targetName = "Preview only"
+    clearQuestion()
+    if output.clarification.isEmpty {
+      result = output.code
+      message = "Ready to copy. Preview does not insert text."
+      announce(.preview)
+    } else if next.history.count < 3 {
+      pendingQuestion = next
+      message = "One more detail is needed."
+      announce(.clarify)
+    } else {
+      message = "The model still needs more detail. Try a new instruction with the exact names."
+      isError = true
+      announce(.failed)
     }
   }
 

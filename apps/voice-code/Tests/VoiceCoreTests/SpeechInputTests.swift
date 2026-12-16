@@ -26,7 +26,7 @@ import Testing
 }
 
 // Recorder and the import converter both produce 16-bit, 16 kHz mono PCM.
-private func recording(_ samples: [Int16]) throws -> URL {
+func recording(_ samples: [Int16]) throws -> URL {
   let url = FileManager.default.temporaryDirectory.appendingPathComponent(
     UUID().uuidString + ".wav")
   let format = try #require(

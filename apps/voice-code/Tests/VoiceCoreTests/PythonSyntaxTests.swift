@@ -598,3 +598,32 @@ func repairingAHeaderKeepsItsIndentedBody(startLine: Int) async throws {
     try await PythonSyntax.validate("print(xs)", placement: placement)
   }
 }
+
+@Test(arguments: [1, 32], ["except", "finally", "else", "elif ready"])
+func insertingAboveAClauseKeepsItsBody(startLine: Int, clause: String) async throws {
+  let tail = startLine == 1 ? "" : "\n@cache\ndef later():  # clipped"
+  let placement = reportPlacement("", "\n\(clause):\n    recover()" + tail, startLine: startLine)
+  let header = clause == "except" || clause == "finally" ? "try:" : "if ready:"
+  try await PythonSyntax.validate(header + "\n    work()", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("work()", placement: placement)
+  }
+}
+
+@Test(arguments: [1, 32], [true, false])
+func replacingBrokenTryOrHandlerKeepsTheOtherHalf(startLine: Int, missingTry: Bool) async throws {
+  let before = missingTry ? "" : "try:\n    load()\n"
+  let after =
+    (missingTry ? "\n    load()\nexcept ValueError:" : "") + "\n    recover()\n"
+    + (startLine == 1 ? "" : "def later():\n    return summarize(")
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "load.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: startLine + (missingTry ? 0 : 2), column: 0, mode: "v", startLine: startLine,
+      code: before + "?" + after, selection: "?", selectionOffset: before.utf8.count,
+      identifiers: [], openFiles: []))
+  try await PythonSyntax.validate(missingTry ? "try:" : "except ValueError:", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("if ready:", placement: placement)
+  }
+}

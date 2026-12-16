@@ -139,6 +139,8 @@ A partial function excerpt reported an invalid list edit on line 132 instead of 
 In a longer class, the checker ignored a truncated sibling method and still rejected an assignment inside a list in the active method.
 When filling an empty loop body or expression, a reply could hide its own indentation error by shortening the section checked.
 Eight disposable Neovim cases covered the following return statement in short files and clipped excerpts, including characterwise replacements and repairs to a missing block header.
+Another twelve covered missing handlers and insertions before `except`, `finally`, `else` and `elif`.
+The checker uses logical lines to keep complete statements on both sides of the cursor.
 With both CRLF and LF line endings, a dictionary edit on line 3 was checked against line 4 until the cursor lookup began counting individual LF characters.
 Private pasteboards and simulated focus covered oversized and unreadable selections.
 Local HTTP fixtures verified that replies marked incomplete cannot reach insertion.

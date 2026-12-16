@@ -10,27 +10,26 @@ import tokenize
 
 
 def logical_lines(lines):
-    """Yield each logical line's first row and whether it starts a statement."""
-    # Ignore indentation only while tokenizing. A partial initial block can have
-    # a dedent to a level we never saw. The parser still gets the original bytes.
+    """Yield each logical line's first row and whether it needs more input."""
+    # Ignore indentation while tokenizing. The first dedent can lead to a
+    # level outside the captured excerpt. The parser gets the original bytes.
     reader = iter(line.lstrip(" \t\f") for line in lines)
-    at_start = True
-    decorated = False
+    first = last = None
     try:
         for token in tokenize.generate_tokens(reader.__next__):
             if token.type == tokenize.NEWLINE:
-                at_start = True
+                if first is not None:
+                    yield first.start[0] - 1, first.string == "@" or last.string == ":"
+                first = last = None
             elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
-                if at_start:
-                    clause = token.string in ("elif", "else", "except", "finally")
-                    yield token.start[0] - 1, not (clause or decorated)
-                    decorated = token.string == "@"
-                at_start = False
+                if first is None:
+                    first = token
+                last = token
     except tokenize.TokenError as error:
-        # A truncated triple-quoted string never yields its first token. Its
-        # opening line can still end the preceding statement.
-        row = error.args[1][0] - 1
-        if at_start and 0 <= row < len(lines):
+        # An open bracket has tokens but no NEWLINE. An unfinished triple
+        # quote may produce no token at all, only its opening position.
+        row = (first.start if first is not None else error.args[1])[0] - 1
+        if 0 <= row < len(lines):
             yield row, True
 
 
@@ -43,48 +42,33 @@ def parses(source):
 
 
 def selected_source(before, selected, after, reply, clipped):
-    """Use the complete edited excerpt whenever its original is valid."""
+    """Check the whole edit first, then remove only incomplete excerpt edges."""
     original = before + selected + after
     edited = before + reply + after
-    # A repair may itself make the whole excerpt parseable.
     if parses(original) or parses(edited):
         return edited, 0
 
-    # The excerpt's edges can cut off unrelated statements. Derive the start
-    # and the candidate stops from the original, not from the reply's syntax.
     first = before.count("\n")
     last = first + selected.count("\n")
     lines = io.StringIO(original).readlines()
-    start, stops = 0, [len(lines)]
-    # In a clipped class the shallowest visible statements can be sibling
-    # methods. Keep the entire enclosing statement, including continuations.
+    start, stop = 0, len(lines)
     level = None if clipped else 0
-    for row, starts_statement in logical_lines(lines):
+    for row, unfinished in logical_lines(lines):
+        # Only a dedent can end a partial outer suite. Keep same-level
+        # statements, including decorators and the try owning a handler.
+        if row <= first and level != 0:
+            indent = len(re.match(r"[ \t\f]*", lines[row]).group().expandtabs())
+            if level is None or indent < level:
+                start, level = row, indent
+        # Only discard a trailing run of incomplete logical lines. A complete
+        # body keeps every preceding header, even when the edit is a repair.
         if row > last:
-            stops.append(row)
-        if not starts_statement:
-            continue
-        indent = len(re.match(r"[ \t\f]*", lines[row]).group().expandtabs())
-        if level is None:
-            level = indent
-        if row <= first and indent <= level:
-            start, level = row, indent
+            stop = min(stop, row) if unfinished else len(lines)
 
-    # The first visible suite can be missing its header. Keep the actual
-    # indentation and account for the added line in any error location.
     header = "if True:\n" if level else ""
     left = header + before[len("".join(lines[:start])):]
-    # Decide how much context to keep independently of the reply. A bare name
-    # can stand in for an expression, assignment target or statement. A header
-    # keeps an existing indented body attached when repairing its first line.
-    # Only a definition can follow a decorator, so try a function in both forms.
-    probes = (selected, "_", "if True:", "def _(): pass", "def _():")
-    for stop in sorted(stops, reverse=True):
-        right = after[:len(after) - len("".join(lines[stop:]))]
-        if any(parses(left + probe + right) for probe in probes):
-            return left + reply + right, start - bool(header)
-    # No reliable boundary. Validate the proposed repair against all later lines.
-    return left + reply + after, start - bool(header)
+    right = after[:len(after) - len("".join(lines[stop:]))]
+    return left + reply + right, start - bool(header)
 
 
 def snippet_source(source):

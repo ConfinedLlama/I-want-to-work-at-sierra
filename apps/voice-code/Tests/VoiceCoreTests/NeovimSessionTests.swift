@@ -270,3 +270,35 @@ import Testing
     #expect(updated.code == "{'answer': 42}")
   }
 }
+
+@MainActor @Test func mixedLineEndingsKeepTheNeovimBytePosition() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("mixed.py")
+  try "# start\ncount = 1\r\n{}\n\n".write(to: file, atomically: true, encoding: .utf8)
+  let settings = Settings(
+    whisper: "", model: "", ollama: "", codingModel: "",
+    nvim: LocalInstallation().executable("nvim"),
+    socket: folder.appendingPathComponent("mixed.sock").path, useContext: true)
+
+  try await withEditor(settings: settings, file: file) {
+    _ = try await ShellFreeProcess.run(
+      executable: settings.neovimPath,
+      arguments: ["--server", settings.socketPath, "--remote-expr", "execute('normal! 3G0')"],
+      timeout: 5)
+    let captured = try await Neovim.capture(settings: settings)
+    try #require(captured.row == 3 && captured.column == 0)
+    try #require(captured.code == "# start\ncount = 1\r\n{}\n")
+    let placement = PythonPlacement(neovim: captured)
+    // A CR left in line 2 must not shift the syntax check to the blank fourth line.
+    await #expect(throws: VoiceError.self) {
+      try await PythonSyntax.validate("x = 2", placement: placement)
+    }
+    try await PythonSyntax.validate("'key': 2", placement: placement)
+    try await Neovim.insert("'key': 2", context: captured, settings: settings)
+    let current = try await Neovim.capture(settings: settings)
+    #expect(current.code == "# start\ncount = 1\r\n{'key': 2}\n")
+  }
+}

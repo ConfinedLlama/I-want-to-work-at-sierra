@@ -154,3 +154,18 @@ private func counters(
   #expect(!needsAnswer("create a function to increment count"))
   #expect(!needsAnswer("increment count in the user object"))
 }
+
+@Test func carriageReturnsDoNotShiftTheSpokenCounterTarget() {
+  let onBlank = counters(excerpt: "order_count = 3\r\nuser_count = 9\n")
+  let update = CodeReply.counterUpdate(
+    instruction: "increment user count", context: onBlank, selectedText: "")
+  #expect(update?.code == "user_count += 1")
+  #expect(
+    CodeReply.counterUpdate(
+      instruction: "increment order count", context: onBlank, selectedText: "")?.code
+      == "order_count += 1")
+  let onName = counters(excerpt: "# counts\r\norder_count = 3\nuser_count = 9\n")
+  #expect(
+    CodeReply.variableQuestion(
+      instruction: "rename it", context: onName, selectedText: "") == nil)
+}

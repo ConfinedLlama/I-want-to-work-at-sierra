@@ -16,6 +16,12 @@ public struct EditorContext: Codable, Sendable, Equatable {
   public let mode: String
   public let startLine: Int
   public let code: String
+  /// The bridge joins buffer rows with LF. Swift treats CRLF as a single
+  /// Character, so split on scalars and keep indices into the original bytes.
+  public var excerptLines: [Substring] {
+    code.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false)
+      .map { Substring($0) }
+  }
   public let selection: String
   public var selectionState: String? = nil
   /// Zero-based byte offset in the bounded UTF-8 excerpt for characterwise edits.

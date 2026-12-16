@@ -57,14 +57,17 @@ extension CodeReply {
       exact.wholeMatch(of: #/[A-Za-z][A-Za-z0-9_]*/#) != nil
     else { return nil }
 
-    let lines = context.code.split(separator: "\n", omittingEmptySubsequences: false)
+    let lines = context.excerptLines
     let cursor = context.row - context.startLine
     guard lines.indices.contains(cursor), lines[cursor].isEmpty else { return nil }
     // Stop at the first non-assignment. Never bridge a function, selection or
     // expression boundary, or assume a nearby identifier is a numeric binding.
     for line in lines[..<cursor].reversed() {
+      // The CR in a Unix buffer can share a grapheme with the excluded LF.
+      let statement = line.last == "\r" ? line.dropLast() : line
       guard
-        let binding = line.wholeMatch(of: #/([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*-?[0-9]+[ \t]*/#)
+        let binding = statement.wholeMatch(
+          of: #/([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*-?[0-9]+[ \t]*/#)
       else { break }
       if binding.1 == exact {
         let op = verb == "increment" || verb == "increase" ? "+=" : "-="
@@ -85,7 +88,7 @@ extension CodeReply {
       #/^(?:please\s+)?(?:fix|rename|increment|decrement|increase|decrease)\s+(?:it|(?:this|that)(?:\s+variable)?|the\s+variable)(?:\s+by\s+[\p{L}\p{N}_]+)?[.!?]?$/#
     if command.wholeMatch(of: reference) != nil {
       let line = context.flatMap { snapshot -> Substring? in
-        let lines = snapshot.code.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = snapshot.excerptLines
         let index = snapshot.row - snapshot.startLine
         return lines.indices.contains(index) ? lines[index] : nil
       }

@@ -26,7 +26,7 @@ struct PythonPlacement: Sendable, Equatable {
 
   private static func linePrefix(_ context: EditorContext) -> Substring? {
     guard context.startLine > 0, context.row >= context.startLine else { return nil }
-    let lines = context.code.split(separator: "\n", omittingEmptySubsequences: false)
+    let lines = context.excerptLines
     let index = context.row - context.startLine
     guard lines.indices.contains(index) else { return nil }
     let line = lines[index]

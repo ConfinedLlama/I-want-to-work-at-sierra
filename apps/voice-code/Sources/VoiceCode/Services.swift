@@ -139,9 +139,29 @@ enum Models {
     struct Response: Decodable {
       struct Message: Decodable { let content: String }
       let message: Message
+      let done: Bool?
+      let doneReason: String?
     }
-    let responseBody = try JSONDecoder().decode(Response.self, from: data)
-    let reply = try CodeReply.parse(Data(responseBody.message.content.utf8))
+    let reply: CodeReply
+    do {
+      let decoder = JSONDecoder()
+      decoder.keyDecodingStrategy = .convertFromSnakeCase
+      let responseBody = try decoder.decode(Response.self, from: data)
+      // A complete JSON value can still be the first part of a longer answer.
+      // Older local servers sometimes omit both completion fields.
+      guard responseBody.done != false,
+        responseBody.doneReason == nil || responseBody.doneReason == "stop"
+      else {
+        throw VoiceError.message(
+          "Ollama stopped before completing the reply. Request a shorter block and retry. Nothing was inserted."
+        )
+      }
+      reply = try CodeReply.parse(Data(responseBody.message.content.utf8))
+    } catch is DecodingError {
+      throw VoiceError.message(
+        "Ollama returned an unreadable reply. Check the coding model and retry. Nothing was inserted."
+      )
+    }
     if !reply.code.isEmpty {
       try await PythonSyntax.validate(reply.code, placement: placement)
     }

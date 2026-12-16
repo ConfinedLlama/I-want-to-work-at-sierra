@@ -59,6 +59,9 @@ import Testing
 
 @MainActor @Test func unreadableImportReturnsToReadyWithRecoveryGuidance() async throws {
   let model = importModel()
+  model.input = "A previous result"
+  model.tryInstruction()
+  try await waitForImport(model)
   let missing = FileManager.default.temporaryDirectory.appendingPathComponent(
     UUID().uuidString + ".wav")
   model.importAudio { $0(missing) }
@@ -66,7 +69,8 @@ import Testing
   #expect(model.isError)
   #expect(model.message.contains("WAV"))
   #expect(!model.message.contains(missing.path))
-  #expect(model.result.isEmpty)
+  #expect(model.result == "A previous result")
+  #expect(model.transcript == "A previous result")
 }
 
 private func createAudio(at url: URL) throws {
@@ -113,6 +117,9 @@ private func createAudio(at url: URL) throws {
   try Data().write(to: receipt)
   model.settings.whisper = executable.path
   model.settings.model = receipt.path
+  model.input = "Keep through cancellation"
+  model.tryInstruction()
+  try await waitForImport(model)
   model.importAudio { $0(source) }
   defer { model.cancelOperation() }
   let deadline = ContinuousClock.now + .seconds(10)
@@ -128,12 +135,13 @@ private func createAudio(at url: URL) throws {
   model.cancelOperation()
   try await waitForImport(model)
   #expect(!model.isError)
-  #expect(model.result.isEmpty)
+  #expect(model.result == "Keep through cancellation")
   #expect(!files.fileExists(atPath: converted.deletingLastPathComponent().path))
   try Data().write(to: receipt.appendingPathExtension("ready"))
   model.importAudio { $0(source) }
   try await waitForImport(model)
   #expect(model.result == "Recovered preview")
+  #expect(model.transcript == "Recovered preview")
   #expect(model.targetName == "Preview only")
   #expect(try Data(contentsOf: source) == original)
   let last = try String(contentsOf: receipt, encoding: .utf8)

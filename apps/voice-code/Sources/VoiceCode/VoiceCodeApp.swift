@@ -282,7 +282,7 @@ struct Dashboard: View {
           Text("Latest result").font(.headline)
           Spacer()
           Button("Copy", systemImage: "doc.on.doc") { model.copyResult() }.disabled(
-            model.result.isEmpty)
+            model.busy || model.result.isEmpty)
         }
         if !model.transcript.isEmpty, model.transcript != model.result {
           Text("You said: \(model.transcript)").font(.callout).foregroundStyle(.secondary)

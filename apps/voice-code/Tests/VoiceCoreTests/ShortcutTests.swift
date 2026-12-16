@@ -34,6 +34,32 @@ import Testing
   }
 }
 
+@MainActor @Test func anAbortedRecordingKeepsTheLastPreviewAndUnansweredQuestion() async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.input = "Keep this draft"
+  model.tryInstruction()
+  try await waitForPhase(.ready, on: model)
+  model.shortcut(.record, down: true, time: 0)
+  model.shortcut(.record, down: false, time: 0.5)
+  try await waitForPhase(.ready, on: model)
+  #expect(model.result == "Keep this draft")
+  #expect(model.transcript == "Keep this draft")
+
+  model.mode = .python
+  model.input = "Rename it"
+  model.tryInstruction()
+  try await waitForPhase(.ready, on: model)
+  let question = try #require(model.pendingQuestion?.question)
+  model.answer = "the user count"
+  model.toggle(deliver: false)
+  try await waitForPhase(.recording, on: model)
+  model.cancelOperation()
+  #expect(model.pendingQuestion?.question == question)
+  #expect(model.answer == "the user count")
+  #expect(model.transcript == "Rename it")
+}
+
 @MainActor @Test func interruptedInputStopsListeningAndCanImmediatelyRestart() async throws {
   let recorder = RecorderProbe()
   let model = recorder.model()

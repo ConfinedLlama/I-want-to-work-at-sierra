@@ -183,7 +183,6 @@ enum VoiceNotice: String {
       return
     }
     guard !busy else { return }
-    clearQuestion()
     target = deliver && destination == .focusedApp ? captureTarget() : nil
     if deliver && destination == .neovim {
       targetName = "Connected Neovim"
@@ -196,8 +195,6 @@ enum VoiceNotice: String {
     shouldDeliver = deliver
     context = nil
     contextNotice = nil
-    transcript = ""
-    result = ""
     phase = .preparingRecording
     isError = false
     message = "Preparing microphone and context..."
@@ -294,8 +291,10 @@ enum VoiceNotice: String {
           overlay?.orderOut(nil)
         }
         do {
-          transcript = try await Models.transcribe(
+          let text = try await Models.transcribe(
             audio: audio, settings: settings, context: context)
+          try Task.checkCancellation()
+          beginRequest(text)
           try await generateAndDeliver(settings: settings, deliver: shouldDeliver)
         } catch { fail(error) }
       }
@@ -304,6 +303,13 @@ enum VoiceNotice: String {
       recorder.cleanup()
       fail(error)
     }
+  }
+
+  // An interrupted recording or failed import has no replacement for the user's draft.
+  private func beginRequest(_ text: String) {
+    clearQuestion()
+    transcript = text
+    result = ""
   }
 
   func tryInstruction() {
@@ -317,13 +323,11 @@ enum VoiceNotice: String {
 
   private func previewInstruction(_ input: String, mode: VoiceMode, retry: Bool = false) {
     guard !busy, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-    clearQuestion()
+    beginRequest(input)
     capturedMode = mode
     capturedDestination = destination
     target = nil
     targetName = "Preview only"
-    transcript = input
-    result = ""
     context = nil
     contextNotice = nil
     phase = .preparing
@@ -369,14 +373,11 @@ enum VoiceNotice: String {
   }
 
   private func previewAudio(_ source: URL) {
-    clearQuestion()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     capturedMode = mode
     capturedDestination = destination
     target = nil
     targetName = "Preview only"
-    result = ""
-    transcript = ""
     context = nil
     contextNotice = nil
     isError = false
@@ -405,8 +406,10 @@ enum VoiceNotice: String {
           )
         }
         try await loadContext(settings: currentSettings, destination: capturedDestination)
-        transcript = try await Models.transcribe(
+        let text = try await Models.transcribe(
           audio: wav, settings: currentSettings, context: context)
+        try Task.checkCancellation()
+        beginRequest(text)
         try await generateAndDeliver(settings: currentSettings, deliver: false)
       } catch { fail(error) }
     }

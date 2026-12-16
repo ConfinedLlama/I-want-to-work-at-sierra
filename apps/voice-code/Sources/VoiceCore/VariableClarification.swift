@@ -4,7 +4,8 @@ extension CodeReply {
   /// Resolve a narrow arithmetic edit only when both the instruction and the
   /// adjacent Python assignments identify the same single counter.
   public static func counterUpdate(
-    instruction: String, context: EditorContext?, selectedText: String
+    instruction: String, context: EditorContext?, selectedText: String,
+    clarification: ClarificationTurn? = nil
   ) -> CodeReply? {
     guard let context, context.filetype == "python", context.selection.isEmpty,
       selectedText.isEmpty, context.mode == "n" || context.mode == "i", context.column == 0
@@ -33,7 +34,24 @@ extension CodeReply {
       guard verb == "increment" || verb == "decrement" else { return nil }
       amount = 1
     }
-    let name = words.joined(separator: "_")
+    var name = words.joined(separator: "_")
+    if let clarification {
+      // Only answer the local name question. A model's follow-up may be
+      // about something else, and an answer can also revise the instruction.
+      guard words.count == 1, clarification.answer.utf8.count <= 256,
+        context.identifiers.filter({ $0.lowercased().hasSuffix("_" + name) }).count >= 2,
+        variableQuestion(instruction: instruction, context: context, selectedText: selectedText)?
+          .clarification == clarification.question
+      else { return nil }
+      let spoken = clarification.answer.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        .lowercased()
+      guard
+        let match = spoken.wholeMatch(of: #/^(?:the )?([a-z][a-z0-9_]*(?: [a-z0-9_]+)*)[.!?]?$/#)
+      else { return nil }
+      let answer = match.1.replacingOccurrences(of: " ", with: "_")
+      guard answer.hasSuffix("_" + name) else { return nil }
+      name = answer
+    }
     let matches = context.identifiers.filter { $0.lowercased() == name }
     guard matches.count == 1, let exact = matches.first,
       exact.wholeMatch(of: #/[A-Za-z][A-Za-z0-9_]*/#) != nil

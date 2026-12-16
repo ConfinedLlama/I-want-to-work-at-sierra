@@ -112,8 +112,27 @@ private func counters(
     instruction: instruction, settings: settings, context: counters(), selectedText: "",
     question: question)
   let reply = try await pending.respond("order_count")
-  #expect(server.requests.count == 1)
+  #expect(server.requests.isEmpty)
   #expect(reply.code == "order_count += 2")
+}
+
+@Test func clarificationMustOnlySupplyTheMissingCounterName() throws {
+  let context = counters()
+  let request = "Decrement the count by 4."
+  let prompt = try #require(
+    CodeReply.variableQuestion(instruction: request, context: context, selectedText: ""))
+  func resolve(_ answer: String, question: String? = nil) -> String? {
+    CodeReply.counterUpdate(
+      instruction: request, context: context, selectedText: "",
+      clarification: ClarificationTurn(question: question ?? prompt.clarification, answer: answer)
+    )?.code
+  }
+  #expect(resolve("The user\ncount.") == "user_count -= 4")
+  #expect(resolve("order_count") == "order_count -= 4")
+  #expect(resolve("order_count", question: "What amount?") == nil)
+  for answer in ["count", "order count by 7", "user", "other count", "order_count; pass"] {
+    #expect(resolve(answer) == nil)
+  }
 }
 
 @Test func ambiguousUpdateRequiresMultipleSuffixMatchesAndNoExplicitTarget() {

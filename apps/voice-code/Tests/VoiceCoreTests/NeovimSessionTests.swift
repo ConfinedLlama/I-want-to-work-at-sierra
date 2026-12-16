@@ -190,3 +190,38 @@ import Testing
   #expect(Destination.neovim.contextNeed(settings) == .required)
   #expect(Destination.focusedApp.contextNeed(settings) == .none)
 }
+
+@MainActor @Test func clarifyingAnAdjacentCounterNeedsNoOllamaAndNeverInserts() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("totals.py")
+  let model = AppModel(captureTarget: {
+    Issue.record("Accessed a focused app")
+    return nil
+  })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.settings.ollama = "invalid"
+  model.settings.socket = folder.appendingPathComponent("counter.sock").path
+  model.destination = .neovim
+  model.mode = .python
+  try "user_count = 4\norder_count = 3\n\n".write(to: file, atomically: true, encoding: .utf8)
+  try await withEditor(settings: model.settings, file: file) {
+    _ = try await ShellFreeProcess.run(
+      executable: model.settings.neovimPath,
+      arguments: ["--server", model.settings.socket, "--remote-expr", "execute('normal! G0')"],
+      timeout: 5)
+    let original = try await Neovim.capture(settings: model.settings)
+    model.input = "Please decrease the count by three."
+    model.tryInstruction()
+    try await waitForConnection(model)
+    try #require(model.pendingQuestion?.question.contains("user_count") == true)
+    model.answer = "User count."
+    model.answerQuestion()
+    try await waitForConnection(model)
+    #expect(model.result == "user_count -= 3")
+    #expect(model.pendingQuestion == nil)
+    #expect(try await Neovim.capture(settings: model.settings) == original)
+  }
+}

@@ -15,6 +15,7 @@ def logical_lines(lines):
     # a dedent to a level we never saw. The parser still gets the original bytes.
     reader = iter(line.lstrip(" \t\f") for line in lines)
     at_start = True
+    decorated = False
     try:
         for token in tokenize.generate_tokens(reader.__next__):
             if token.type == tokenize.NEWLINE:
@@ -22,7 +23,8 @@ def logical_lines(lines):
             elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
                 if at_start:
                     clause = token.string in ("elif", "else", "except", "finally")
-                    yield token.start[0] - 1, not clause
+                    yield token.start[0] - 1, not (clause or decorated)
+                    decorated = token.string == "@"
                 at_start = False
     except tokenize.TokenError as error:
         # A truncated triple-quoted string never yields its first token. Its
@@ -75,7 +77,7 @@ def selected_source(before, selected, after, reply, clipped):
     # Decide how much context to keep independently of the reply. A bare name
     # can stand in for an expression, assignment target or statement. A header
     # keeps an existing indented body attached when repairing its first line.
-    probes = (selected, "_", "if True:")
+    probes = (selected, "_", "if True:", "def _(): pass", "def _():")
     for stop in sorted(stops, reverse=True):
         right = after[:len(after) - len("".join(lines[stop:]))]
         if any(parses(left + probe + right) for probe in probes):

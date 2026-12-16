@@ -508,6 +508,48 @@ func decoratorEditsStayAttachedToTheirDefinition(startLine: Int) async throws {
   }
 }
 
+@Test(arguments: [(1, false), (32, false), (32, true)], ["i", "v"])
+func definitionEditsKeepTheirDecorators(excerpt: (startLine: Int, method: Bool), mode: String)
+  async throws
+{
+  let indent = excerpt.method ? "    " : ""
+  let before =
+    (excerpt.method ? "        return 0\n\n" : "import app\n\n")
+    + "\(indent)@app.first\n\(indent)@app.second\n\(indent)"
+  let definition = "def total(self):\n\(indent)    return 1"
+  let selected = mode == "v" ? definition : ""
+  let after = (mode == "v" ? "" : definition) + "\n\n\(indent)def later(self):"
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "report.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: excerpt.startLine + 4, column: indent.utf8.count, mode: mode,
+      startLine: excerpt.startLine, code: before + selected + after, selection: selected,
+      selectionOffset: selected.isEmpty ? nil : before.utf8.count, identifiers: [], openFiles: []))
+  let separator = mode == "v" ? "" : "\n\(indent)"
+  let valid = mode == "v" ? "def total(self): return 2" : "@app.third"
+  try await PythonSyntax.validate(valid + separator, placement: placement)
+  // Python permits only another decorator, a function or a class after a decorator.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("total = 1" + separator, placement: placement)
+  }
+}
+
+@Test(arguments: ["", "\n    return 1"])
+func repairingADecoratedDefinitionIgnoresAnIncompleteSibling(body: String) async throws {
+  let before = "import app\n\n@app.first\n"
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "report.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: 4, column: 0, mode: "v", startLine: 1, code: before + "?" + body + "\n\ndef later():",
+      selection: "?", selectionOffset: before.utf8.count, identifiers: [], openFiles: []))
+  try await PythonSyntax.validate(
+    body.isEmpty ? "def total(): return 1" : "def total():", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate(
+      body.isEmpty ? "total = 1" : "if total:", placement: placement)
+  }
+}
+
 @Test func repairsIgnoreAnIncompleteSibling() async throws {
   let placement = reportPlacement(
     "class Report:\n    def a(self):\n        total = ",

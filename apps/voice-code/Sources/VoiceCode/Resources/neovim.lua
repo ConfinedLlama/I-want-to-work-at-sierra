@@ -78,7 +78,8 @@ local opening = { ["("] = true, ["{"] = true, ["["] = true }
 
 -- Python names do not depend on the buffer's 'iskeyword' word-motion settings.
 -- Keep non-ASCII UTF-8 bytes together for names such as café and 用户数.
-local python_word = "[a-zA-Z0-9_\128-\255]+"
+local name_chars = "a-zA-Z0-9_\128-\255"
+local python_word = "[" .. name_chars .. "]+"
 
 -- Leave newlines in place so a multiline import keeps its cursor ranking.
 local function mask(text)
@@ -98,10 +99,84 @@ local function import_hints(statement)
   end))
 end
 
+local word_start, word_end = "^%f[" .. name_chars .. "]", "%f[^" .. name_chars .. "]"
+
+-- Recognize a single name or a flat unpacking such as "for key, value in".
+-- A more complex assignment target is not evidence that a name is local.
+local function iterator_targets(text, pos)
+  local name, after = text:match(word_start .. "for%s+(" .. python_word .. ")()", pos)
+  if not name then return end
+  local targets = {}
+  while name do
+    targets[#targets + 1] = name
+    local source = text:match("^%s+in" .. word_end .. "()", after)
+    if source then return targets, source end
+    name, after = text:match("^%s*,%s*(" .. python_word .. ")()", after)
+  end
+end
+
+-- Targets in comprehensions are local to the expression. In [x for x in f(x)]
+-- the x passed to f still refers to the enclosing scope. Leave that iterable
+-- visible until an "if" or a subsequent "for" at the same nesting depth.
+local function comprehension_hints(text)
+  local stack, hidden = {}, {}
+  for pos, mark in text:gmatch("()([(){}%[%]fi])") do
+    local expr = stack[#stack]
+    if opening[mark] then
+      stack[#stack + 1] = { first = pos }
+    elseif expr and (mark == "f" or mark == "i") then
+      local targets, source
+      if mark == "f" then targets, source = iterator_targets(text, pos) end
+      if expr.iterable and (targets or text:match(word_start .. "if" .. word_end, pos)) then
+        expr.iterable.resume = pos
+        expr.iterable = nil
+      end
+      if targets then
+        expr.iterable = { expr = expr, source = source }
+        for _, target in ipairs(targets) do
+          hidden[target] = hidden[target] or {}
+          table.insert(hidden[target], expr.iterable)
+        end
+      end
+    elseif expr then
+      expr.last = pos
+      expr.iterable = nil
+      stack[#stack] = nil
+    end
+  end
+  if not next(hidden) then return text end
+  return (text:gsub("()(" .. python_word .. ")", function(pos, name)
+    if not hidden[name] then return end
+    for _, span in ipairs(hidden[name]) do
+      if span.expr.last and pos > span.expr.first and pos < span.expr.last
+        and (pos < span.source or (span.resume and pos > span.resume)) then return mask(name) end
+    end
+  end))
+end
+
+local function statement_hints(rows, first, last, index)
+  local original = rows[first].text
+  if last > first then
+    local parts = {}
+    for i = first, last do parts[#parts + 1] = rows[i].text end
+    original = table.concat(parts, "\n")
+  end
+  local hints = original
+  if hints:find("import", 1, true) then hints = hints:gsub("[^;]+", import_hints) end
+  -- Keep the targets available when dictating inside the active expression.
+  if (index < first or index > last) and hints:find("for", 1, true) then
+    hints = comprehension_hints(hints)
+  end
+  if hints == original then return end
+  for i, part in ipairs(vim.split(hints, "\n", { plain = true })) do
+    rows[first + i - 1].text = part
+  end
+end
+
 local function scopes(lines, python, index)
   local rows, scope = {}, {}
   local quote, depth, continued = nil, 0, false
-  local import_start
+  local first = 1
   for i, text in ipairs(lines) do
     local declaration, blank_scope
     if python then
@@ -113,9 +188,6 @@ local function scopes(lines, python, index)
         local indent = vim.fn.strdisplaywidth(text:match("^%s*"))
         scope = enclosing(scope, indent)
         local header = text:gsub("^%s*async%s+", "")
-        if header:match("^%s*from[%s%.]") or header:match("^%s*import%s") or header:find(";") then
-          import_start = i
-        end
         local class = header:match("^%s*class%s+(.+)")
         local signature = class or header:match("^%s*def%s+(.+)")
         if signature then
@@ -133,14 +205,9 @@ local function scopes(lines, python, index)
       end
     end
     rows[i] = { scope = blank_scope or scope, declaration = declaration, text = text }
-    if import_start and depth == 0 and not continued then
-      local parts = {}
-      for j = import_start, i do parts[#parts + 1] = rows[j].text end
-      local hints = table.concat(parts, "\n"):gsub("[^;]+", import_hints)
-      for j, part in ipairs(vim.split(hints, "\n", { plain = true })) do
-        rows[import_start + j - 1].text = part
-      end
-      import_start = nil
+    if python and depth == 0 and not continued and not quote then
+      statement_hints(rows, first, i, index)
+      first = i + 1
     end
   end
   return rows

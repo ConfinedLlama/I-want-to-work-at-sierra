@@ -395,6 +395,44 @@ for _, hidden in ipairs({ "failed_count", "counters", "comment_count", "auth", "
   check(not vim.tbl_contains(names, hidden), "Hide wrapped import detail " .. hidden)
 end
 
+for _, example in ipairs({
+  "samples = [count + 1 for count in records if count > minimum]",
+  "samples = {count: len(count) for count in records}",
+  "samples = {count for count in records}",
+  "samples = sum(count for count in records)",
+  "samples = [[value for value in count] for count in records]",
+  "samples = [value for count in records for value in count.items()]",
+  "samples = {count: value for count, value in records.items()}",
+}) do
+  reset({ "user_count = 2", "order_count = 3", example, "" })
+  names = bridge.capture().identifiers
+  check(not vim.tbl_contains(names, "count") and not vim.tbl_contains(names, "value"),
+    "Exclude temporary iterator names outside " .. example)
+  check(vim.tbl_contains(names, "samples") and vim.tbl_contains(names, "records"),
+    "Keep the outer assignment and iterable in " .. example)
+end
+
+reset({ "def tally(records):", "    result = [", "        count + offset",
+  "        for count in records", "        if valid(count)", "    ]", "    return result" })
+names = bridge.capture().identifiers
+check(not vim.tbl_contains(names, "count") and vim.tbl_contains(names, "valid")
+    and vim.tbl_contains(names, "offset"), "Hide only the iterator after a multiline comprehension")
+vim.api.nvim_win_set_cursor(0, { 3, 9 })
+check(bridge.capture().identifiers[1] == "count", "Rank the current comprehension's iterator inside the expression")
+
+reset({ "for count in records:", "    pass", "" })
+check(vim.tbl_contains(bridge.capture().identifiers, "count"), "A normal for loop keeps its target outside the loop")
+reset({ "samples = [record.count for record.count in records]", "" })
+check(vim.tbl_contains(bridge.capture().identifiers, "record"), "An attribute target does not bind its receiver")
+reset({ "samples = [count for count in count.values()]", "" })
+check(vim.tbl_contains(bridge.capture().identifiers, "count"), "The first iterable can reference an outer name")
+reset({ "samples = outer_count + sum(outer_count for outer_count in records)", "" })
+check(vim.tbl_contains(bridge.capture().identifiers, "outer_count"), "Leave names outside the comprehension intact")
+reset({ "samples = [数量 for 数量 in rows if 数量 > minimum]", "" })
+names = bridge.capture().identifiers
+check(not vim.tbl_contains(names, "数量") and vim.tbl_contains(names, "minimum"),
+  "Keep external names in a Unicode iterator's filter")
+
 reset({ "let stale = 0", "let current = 1" })
 vim.bo.filetype = "javascript"
 vim.api.nvim_win_set_cursor(0, { 2, 4 })

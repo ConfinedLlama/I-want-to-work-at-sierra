@@ -49,23 +49,27 @@ public enum SpeechInput {
     // consecutive windows above about -72 dBFS rules it out even across a boundary.
     let threshold = 8.0 / 32768
     var activeWindows = 0
+    var initialLevel: Float = 0
     var firstSound: AVAudioFramePosition?
     while file.framePosition < file.length {
       try Task.checkCancellation()
+      let start = file.framePosition
       try file.read(into: buffer)
       let frames = Int(buffer.frameLength)
       guard frames > 0 else { break }
+      // Some files encode silence at a fixed nonzero level. Preserve even a
+      // one-bit change, including one exactly between windows.
+      let window = UnsafeBufferPointer(start: samples, count: frames)
+      if start == 0 { initialLevel = samples[0] }
+      if firstSound == nil, window.contains(where: { $0 != initialLevel }) {
+        firstSound = start
+      }
       var sum = 0.0
       var squares = 0.0
-      for sample in UnsafeBufferPointer(start: samples, count: frames) {
+      for sample in window {
         let value = Double(sample)
         sum += value
         squares += value * value
-      }
-      // A silent first Whisper segment can invent words. Trim only complete
-      // zero-valued windows, preserving even a quiet onset below the speech threshold.
-      if firstSound == nil, squares > 0 {
-        firstSound = file.framePosition - AVAudioFramePosition(frames)
       }
       let mean = sum / Double(frames)
       let active = squares / Double(frames) - mean * mean > threshold * threshold

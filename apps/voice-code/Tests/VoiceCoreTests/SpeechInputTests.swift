@@ -106,7 +106,7 @@ func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async th
   await #expect(throws: CancellationError.self) { try await work.value }
 }
 
-@Test func whisperSkipsOnlyDigitalSilenceBeforeTheFirstSound() async throws {
+@Test func whisperSkipsOnlyConstantSamplesBeforeTheFirstSound() async throws {
   let files = FileManager.default
   let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try files.createDirectory(
@@ -140,6 +140,14 @@ func whisperCanStillReportNoSpeechForAudibleInput(_ transcript: String) async th
   // A thirty-second pause should leave one second of pre-roll.
   var leading = Array(repeating: Int16(0), count: 30 * 16000)
   #expect(try await start(leading) == "29000")
+  // An exact DC offset is still silence, even if every sample is nonzero.
+  #expect(try await start(Array(repeating: 1, count: 30 * 16000)) == "29000")
+  #expect(try await start(Array(repeating: -150, count: 31 * 16000)) == "30000")
+  // A one-bit change exactly at a window boundary could be a quiet onset.
+  let stepped =
+    Array(repeating: Int16(200), count: 2 * 16000)
+    + Array(repeating: Int16(201), count: 2 * 16000)
+  #expect(try await start(stepped) == "1000")
   // Even a single low-amplitude sample must stop trimming, independent of
   // whether it would qualify as speech on its own.
   leading[500] = 1

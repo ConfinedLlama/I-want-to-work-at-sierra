@@ -120,7 +120,8 @@ For example, between the braces of an empty dictionary, `'answer': 42` is a vali
 If both the original and edited excerpts fail to parse, Python's tokenizer locates the surrounding statements in the original excerpt for a more focused check.
 An excerpt that starts or ends in the middle of a block can still prevent validation of a valid edit.
 When the excerpt begins partway through a function, the checker can supply a temporary enclosing block for the indented code.
-Cursor and characterwise checks report the proposed Neovim line number.
+For cursor insertions in other file types, the check only adds any indentation before the cursor and reports a line within the reply.
+Excerpt checks report the proposed Neovim line number.
 Linewise selections and focused-app replies are checked as standalone snippets and report a line within the reply.
 If the selection falls outside the excerpt or the edited excerpt fails to parse, select complete lines with Shift+V and retry.
 Its grammar depends on the installed interpreter, and it cannot guarantee that the snippet is correct in the surrounding file.
@@ -164,7 +165,7 @@ Follow-ups never insert into the old target.
 For a Neovim request, answers keep the original cursor and selection for syntax checks even if you switch sessions.
 You can answer up to three times, with up to 2,048 UTF-8 bytes per answer.
 Cancellation and errors keep your answer for another attempt.
-**Dismiss** or a new request clears the pending question.
+**Dismiss** clears the pending question, as does a new typed request or a successful new transcription.
 
 ### Focused-app paste
 

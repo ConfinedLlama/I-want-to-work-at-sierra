@@ -38,6 +38,11 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Keep Python identifiers intact across custom word settings, continuations and split speech segments.
 - [x] Preserve the original syntax placement for preview-only answers to Python questions.
 - [x] Load the packaged Neovim and Python scripts independently of SwiftPM's build layout.
+- [x] Preserve drafts through interrupted recording or failed transcription and support spoken answers to Python questions.
+- [x] Resolve a clarified adjacent counter locally and account for aliases and comprehension scope in Python hints.
+- [x] Trim constant samples at either end of a recording while preserving internal pauses.
+- [x] Validate Python at the actual Normal and Insert mode cursor, including edits inside long functions.
+- [x] Refuse partial focused selections and unfinished model replies before Python insertion.
 
 ## Next priorities
 
@@ -49,7 +54,7 @@ Reproduce defects through the real interface before fixing them and keep regress
 4. Broaden recognition tests to real speakers, quiet speech, room noise and different languages with consent.
 5. Verify switching sessions during interactive use with two open projects, including identical file names and a restarted editor.
 6. Evaluate editor symbols or syntax trees for Python bindings that the indentation heuristic misses.
-7. Handle incomplete Python excerpts, mid-expression insertions and different destination interpreter versions.
+7. Check excerpts with several missing levels of indentation, linewise selections and different destination interpreter versions.
 8. Test longer Python requests and follow-ups for unwarranted guesses or unnecessary questions.
 
 ## Evidence and boundaries
@@ -121,5 +126,19 @@ The check script now uses this schedule while preserving explicit concurrency in
 On the next macOS runner all 143 Swift tests and 154 Neovim checks passed, exposing a separate failure when packaging the flat SwiftPM bundle.
 A disposable app containing the native SwiftPM resource accessor read the build directory even though the app included the scripts.
 Packaged builds now read both scripts directly from the app and report a missing file without trying the build directory.
+
+On December 16, 2026, “increment the count by two” and a separate “user count” answer produced the preview `user_count += 2` with Ollama unavailable.
+This used synthetic speech, real local Whisper and a disposable Neovim process.
+The original buffer stayed unchanged.
+Seven of nine synthetic imports with different leading and trailing silence had extra words before trimming.
+All nine returned only the intended request afterward.
+Another clip kept both commands across an eight-second pause.
+
+A disposable dictionary rejected an assignment and accepted a key-value pair at the same cursor.
+A partial function excerpt reported an invalid list edit on line 132 instead of the first captured line, 32.
+Private pasteboards and simulated focus covered oversized and unreadable selections.
+Local HTTP fixtures verified that replies marked incomplete cannot reach insertion.
+These checks used simulated recording devices and picker completion.
+Hardware, native UI and cross-app checks still need hands-on verification.
 
 Read the current code and rerun relevant checks before relying on these dated results.

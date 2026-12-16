@@ -244,10 +244,14 @@ Only the connected Neovim session supplies file context.
 Other open file names are included as metadata and their contents are not read.
 VoiceCode checks only the syntax of each reply, so semantic correctness still depends on the coding model.
 
-Neovim insertion supports Normal, Insert, characterwise Visual, and linewise Visual modes through `nvim_paste`.
+Neovim insertion uses `nvim_paste` in Normal, Insert and linewise Visual modes.
+Characterwise Visual mode replaces the exact bytes captured by `getregion` using `nvim_buf_set_text`.
+For example, selecting through the end of a line with `v$` leaves the next line intact.
+For selections in virtual space, move the endpoints onto real characters and retry.
 The bridge refuses insertion if the Neovim session, file name, language, buffer, window, revision, cursor, mode, or selection has changed since recording began.
 The session identifier stays in the insertion guard and is omitted from model requests.
-Visual selection capture requires Neovim's `getregion` function; older versions can still use Normal and Insert modes.
+Visual selection capture requires Neovim's `getregion` function.
+Older versions can still use Normal and Insert modes.
 It inserts literal text, keeps normal undo behavior, and never saves or executes the generated code.
 No changes to `init.lua` or plugin installation are necessary.
 

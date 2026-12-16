@@ -141,6 +141,8 @@ When filling an empty loop body or expression, a reply could hide its own indent
 Eight disposable Neovim cases covered the following return statement in short files and clipped excerpts, including characterwise replacements and repairs to a missing block header.
 Another twelve covered missing handlers and insertions before `except`, `finally`, `else` and `elif`.
 The checker uses logical lines to keep complete statements on both sides of the cursor.
+Replacing a characterwise selection made with `v$` could join the next line to the reply.
+The bridge now verifies and replaces the captured byte range, including reversed, exclusive and multibyte selections.
 With both CRLF and LF line endings, a dictionary edit on line 3 was checked against line 4 until the cursor lookup began counting individual LF characters.
 Private pasteboards and simulated focus covered oversized and unreadable selections.
 Local HTTP fixtures verified that replies marked incomplete cannot reach insertion.

@@ -325,6 +325,33 @@ function M.capture()
   }
 end
 
+-- A Visual $ motion can include the line break in nvim_paste even though
+-- getregion (and the syntax check) only sees text up to the end of the line.
+-- Replace precisely those bytes, including when the selection spans the excerpt.
+local function replace_characters(selection, text)
+  local start, finish = vim.fn.getpos("v"), vim.fn.getpos(".")
+  if start[2] > finish[2] or (start[2] == finish[2] and start[3] > finish[3]) then
+    start, finish = finish, start
+  end
+  if start[4] ~= 0 or finish[4] ~= 0 then
+    error("Select text without virtual columns before recording")
+  end
+  local row, col = start[2] - 1, start[3] - 1
+  local selected = vim.split(selection, "\n", { plain = true })
+  local last_row = row + #selected - 1
+  local last_col = (#selected == 1 and col or 0) + #selected[#selected]
+  local actual = vim.api.nvim_buf_get_text(0, row, col, last_row, last_col, {})
+  if not vim.deep_equal(actual, selected) then error("Cannot locate the Visual selection") end
+
+  -- Match nvim_paste's handling of CR, LF and CRLF. Place the cursor on
+  -- the last complete character, even for multibyte and combining characters.
+  local replacement = vim.split(text:gsub("\r\n?", "\n"), "\n", { plain = true })
+  local tail = math.max(0, vim.fn.match(replacement[#replacement], ".$"))
+  vim.api.nvim_buf_set_text(0, row, col, last_row, last_col, replacement)
+  vim.api.nvim_win_set_cursor(0, { row + #replacement, (#replacement == 1 and col or 0) + tail })
+  vim.cmd("normal! \27")
+end
+
 function M.apply(path)
   local payload = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   local before, now = payload.context, M.capture()
@@ -341,8 +368,11 @@ function M.apply(path)
   if not (now.mode == "n" or now.mode == "i" or now.mode == "v" or now.mode == "V") then
     error("Use Normal, Insert, or Visual mode before recording")
   end
-  -- nvim_paste treats generated text as literal text, never as Normal-mode commands.
-  if not vim.api.nvim_paste(payload.text, true, -1) then error("Neovim refused the paste") end
+  if now.mode == "v" then
+    replace_characters(now.selection, payload.text)
+  elseif not vim.api.nvim_paste(payload.text, true, -1) then
+    error("Neovim refused the paste")
+  end
   return "inserted"
 end
 

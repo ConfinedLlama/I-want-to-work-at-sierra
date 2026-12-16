@@ -92,6 +92,10 @@ local selections = {
   { "linewise", { "  first", "  second", "third" }, "gg0Vj", "  first\n  second\n", { "replacement", "third" }, nil, "replacement\n" },
   { "reversed linewise", { "  first", "  second", "third" }, "gg0Vjo", "  first\n  second\n", { "replacement", "third" }, nil, "replacement\n" },
   { "single exclusive character", { "é🐍" }, "gg0v", "é", { "replacement🐍" }, "exclusive" },
+  { "end of line", { "  def price(): return 1", "# notes" }, "gg^v$", "def price(): return 1", { "  replacement", "# notes" } },
+  { "reversed end", { "  café🐍", "# notes" }, "gg^v$o", "café🐍", { "  replacement", "# notes" } },
+  { "exclusive end", { "café🐍", "next" }, "gg^vj0", "café🐍", { "replacement", "next" }, "exclusive" },
+  { "multiline end", { "a", "猫", "next" }, "gg0vj$", "a\n猫", { "α", "β🐍", "next" }, nil, "α\r\nβ🐍", { 2, #"β" } },
 }
 for _, case in ipairs(selections) do
   reset(case[2])
@@ -110,8 +114,20 @@ for _, case in ipairs(selections) do
     case[1] .. " capture preserves editor state")
   ok, result = apply(snapshot, case[7] or "replacement")
   check(ok, case[1] .. " paste: " .. tostring(result))
+  check(vim.api.nvim_get_mode().mode == "n", case[1] .. " leaves Visual mode")
   check(vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), case[5]), case[1] .. " replaces only selected text")
+  if case[8] then
+    check(vim.deep_equal(vim.api.nvim_win_get_cursor(0), case[8]), "Cursor rests on the last pasted character")
+  end
 end
+
+reset({ "a", "preserve" })
+vim.wo.virtualedit = "all"
+vim.cmd("normal! gg0v3l")
+snapshot = bridge.capture()
+ok = apply(snapshot, "invalid")
+check(not ok and vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "a", "preserve" }),
+  "Reject character ranges in virtual space without changing the buffer")
 
 reset({ "label = '🐍'", "data = {'猫': 1, '猫': 1,}" })
 vim.cmd("normal! G0f,f'vf,o")
@@ -127,6 +143,9 @@ vim.cmd("normal! ggvG")
 snapshot = bridge.capture()
 check(snapshot.startLine > 1 and snapshot.selectionOffset == nil,
   "Do not guess the selection start outside the excerpt")
+ok = apply(snapshot, "literal <Esc>")
+check(ok and vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "literal <Esc>" }),
+  "Literal dictation can still replace a verified range outside the excerpt")
 
 reset({ "alpha = beta + gamma" })
 vim.cmd("normal! gg0v4l")

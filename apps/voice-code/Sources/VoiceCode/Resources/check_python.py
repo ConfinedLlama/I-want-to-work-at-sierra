@@ -10,21 +10,27 @@ import tokenize
 
 
 def statement_starts(lines):
-    """Find top-level logical lines, even when the excerpt starts inside a block."""
+    """Yield the first row of each independent logical statement."""
     # Ignore indentation only while tokenizing. A partial initial block can have
     # a dedent to a level we never saw. The parser still gets the original bytes.
     reader = iter(line.lstrip(" \t\f") for line in lines)
     at_start = True
-    for token in tokenize.generate_tokens(reader.__next__):
-        if token.type == tokenize.NEWLINE:
-            at_start = True
-        elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
-            row = token.start[0] - 1
-            if at_start and not lines[row][0].isspace() and token.string not in (
-                "elif", "else", "except", "finally"
-            ):
-                yield row
-            at_start = False
+    try:
+        for token in tokenize.generate_tokens(reader.__next__):
+            if token.type == tokenize.NEWLINE:
+                at_start = True
+            elif token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
+                if at_start and token.string not in ("elif", "else", "except", "finally"):
+                    yield token.start[0] - 1
+                at_start = False
+    except tokenize.TokenError as error:
+        # A truncated triple-quoted string never yields its first token. Its
+        # opening line can still end the preceding statement. Propagate the
+        # error if the caller needs to check the incomplete statement itself.
+        row = error.args[1][0] - 1
+        if at_start and 0 <= row < len(lines):
+            yield row
+        raise
 
 
 def selected_source(before, selected, after, reply, clipped):
@@ -48,9 +54,17 @@ def selected_source(before, selected, after, reply, clipped):
         last = first + selected.count("\n")
         lines = io.StringIO(original).readlines()
         start, stop = 0, len(lines)
+        # In a clipped class the shallowest visible statements can be sibling
+        # methods. Keep the entire enclosing statement, including continuations.
+        level = None if clipped else 0
         for row in statement_starts(lines):
+            indent = len(re.match(r"[ \t\f]*", lines[row]).group().expandtabs())
+            if level is None:
+                level = indent
+            if indent > level:
+                continue
             if row <= first:
-                start = row
+                start, level = row, indent
             elif row > last:
                 stop = row
                 break
@@ -59,9 +73,8 @@ def selected_source(before, selected, after, reply, clipped):
         focused = left + reply + right
         # The first visible suite can be missing its header. Keep the actual
         # indentation and account for the added line in any error location.
-        code = (line for line in lines if line.strip() and not line.lstrip().startswith("#"))
-        if clipped and start == 0 and next(code, "")[:1].isspace():
-            return "if True:\n" + focused, -1
+        if level:
+            return "if True:\n" + focused, start - 1
         return focused, start
     return edited, 0
 

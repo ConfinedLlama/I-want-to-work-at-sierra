@@ -404,3 +404,47 @@ func editsAfterACompleteFirstLineIgnoreATruncatedTrailingHeader(mode: String, ea
     #expect(error.localizedDescription.contains("Neovim excerpt near line 132."))
   }
 }
+
+@Test(arguments: [
+  "    def later(self):", "    def later(self):\n        \"\"\"A long description",
+  "    def later(self):\n        return summarize(", "    '''An unfinished sibling string",
+])
+func editsInClippedClassMethodsIgnoreIncompleteSiblings(tail: String) async throws {
+  // The excerpt starts in an earlier method, then reaches a complete method.
+  let earlier = String(repeating: "        total = 0\n", count: 98)
+  let method = "    def report(self):\n        total = 1\n        \n        return total\n"
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "report.py", filetype: "python", buffer: 1, window: 1, changedtick: 3, row: 132,
+      column: 8, mode: "i", startLine: 32, code: earlier + method + tail,
+      selection: "", identifiers: [], openFiles: []))
+  try await PythonSyntax.validate("total += 1", placement: placement)
+  do {
+    try await PythonSyntax.validate("total = )", placement: placement)
+    Issue.record("An invalid assignment was accepted inside a method")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 132."))
+  }
+}
+
+@Test func clippedMethodsKeepUnindentedContinuationLinesInTheExpression() async throws {
+  for (open, entry, close) in [("[", "count", "]"), ("{", "'count': count", "}")] {
+    let lines = [
+      "        return 0", "    def report(self, count):", "        values = " + open, "",
+      close, "        return values", "    def later(",
+    ]
+    let placement = PythonPlacement(
+      neovim: EditorContext(
+        file: "report.py", filetype: "python", buffer: 1, window: 1, changedtick: 3, row: 35,
+        column: 0, mode: "n", startLine: 32, code: lines.joined(separator: "\n"),
+        selection: "", identifiers: [], openFiles: []))
+    try await PythonSyntax.validate(entry, placement: placement)
+    // A statement is valid on its own but cannot replace a list or dictionary entry.
+    do {
+      try await PythonSyntax.validate("count = 1", placement: placement)
+      Issue.record("The parser lost the enclosing expression")
+    } catch {
+      #expect(error.localizedDescription.contains("Neovim excerpt near line 35."))
+    }
+  }
+}

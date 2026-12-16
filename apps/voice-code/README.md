@@ -118,7 +118,10 @@ Normal mode puts the reply after the cursor character and Insert mode puts it be
 For a characterwise Visual selection, the check replaces just the selected bytes.
 For example, between the braces of an empty dictionary, `'answer': 42` is a valid entry but `x = 2` is not.
 If both the original and edited excerpts fail to parse, Python's tokenizer locates the surrounding statements in the original excerpt for a more focused check.
-The focused check drops only the incomplete code at the end of the excerpt and keeps the complete code after the edit.
+The focused check drops lines from the end of the excerpt until the original or edited text parses.
+This normally removes only an incomplete tail and keeps the complete code after the edit.
+If the code at the cursor is already incomplete, such as an empty loop body, the check can also ignore complete lines after the edit.
+It can then accept a reply that does not fit those lines, so check the result against the lines below the cursor.
 An excerpt that starts or ends in the middle of a block can still prevent validation of a valid edit.
 When the excerpt begins partway through a function, the checker can supply a temporary enclosing block for the indented code.
 For cursor insertions in other file types, the check only adds any indentation before the cursor and reports a line within the reply.

@@ -48,8 +48,8 @@ def selected_source(before, selected, after, reply, clipped):
     if parses(original) or parses(edited):
         return edited, 0
 
-    # The excerpt's edges can cut off unrelated statements. Derive bounds
-    # from the original, so the reply cannot move its own syntax boundary.
+    # The excerpt's edges can cut off unrelated statements. Derive the start
+    # and the candidate stops from the original, not from the reply's syntax.
     first = before.count("\n")
     last = first + selected.count("\n")
     lines = io.StringIO(original).readlines()
@@ -72,8 +72,9 @@ def selected_source(before, selected, after, reply, clipped):
     # indentation and account for the added line in any error location.
     header = "if True:\n" if level else ""
     left = header + before[len("".join(lines[:start])):]
-    # Drop only as much of the tail as needed. Keeping the rest catches a reply
-    # that breaks the indentation of the code after it.
+    # Keep the longest tail that parses with the original or the reply, to catch
+    # a reply that breaks the code after it. If the original is incomplete at the
+    # cursor, only the reply can end the search, and complete lines may be dropped.
     for stop in sorted(stops, reverse=True):
         right = after[:len(after) - len("".join(lines[stop:]))]
         focused = left + reply + right

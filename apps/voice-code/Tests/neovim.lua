@@ -358,6 +358,43 @@ check(names[1] == "汇总数" and not vim.tbl_contains(names, "ignored_count"),
   "Rank Unicode names after a quoted literal by their actual cursor position")
 check(vim.bo.iskeyword == custom_words, "Capturing identifiers leaves the user's word settings untouched")
 
+reset({
+  "from records import count as total",
+  "import analytics.private_count as stats, storage.backup",
+  "user_count = 2", "order_count = 3", "",
+})
+snapshot = bridge.capture()
+names = snapshot.identifiers
+check(not vim.tbl_contains(names, "count") and vim.tbl_contains(names, "total"),
+  "An alias must not suggest a bare count that hides ambiguity between two real counters")
+check(vim.tbl_contains(names, "stats") and vim.tbl_contains(names, "storage"),
+  "A dotted import binds the alias or its first component")
+for _, hidden in ipairs({ "analytics", "private_count", "backup", "records" }) do
+  check(not vim.tbl_contains(names, hidden), "Exclude unbound import component " .. hidden)
+end
+check(snapshot.code:find("from records import count as total", 1, true), "Keep the exact import in the source")
+
+reset({ "total = 1; from .records import count as counter, as数", "count = total + 1", "" })
+names = bridge.capture().identifiers
+check(vim.tbl_contains(names, "count") and vim.tbl_contains(names, "as数")
+    and vim.tbl_contains(names, "counter") and not vim.tbl_contains(names, "records"),
+  "Only filter import paths inside the import, preserving unrelated bindings and Unicode names")
+
+reset({
+  "def tally():", "    from .counters import (", "        failed_count as failures,  # comment_count",
+  "        用户数, success_count,", "    )", "    import auth.token as \\", "        auth_token",
+  "    from . import config; enabled = True", "    return failures",
+})
+vim.api.nvim_win_set_cursor(0, { 4, #"        用户数, suc" })
+names = bridge.capture().identifiers
+check(names[1] == "success_count" and vim.tbl_contains(names, "用户数"), "Rank the imported name at the cursor")
+for _, visible in ipairs({ "failures", "auth_token", "config", "enabled" }) do
+  check(vim.tbl_contains(names, visible), "Keep the binding across wrapped imports " .. visible)
+end
+for _, hidden in ipairs({ "failed_count", "counters", "comment_count", "auth", "token" }) do
+  check(not vim.tbl_contains(names, hidden), "Hide wrapped import detail " .. hidden)
+end
+
 reset({ "let stale = 0", "let current = 1" })
 vim.bo.filetype = "javascript"
 vim.api.nvim_win_set_cursor(0, { 2, 4 })

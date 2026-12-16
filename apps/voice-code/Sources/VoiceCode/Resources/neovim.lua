@@ -80,9 +80,28 @@ local opening = { ["("] = true, ["{"] = true, ["["] = true }
 -- Keep non-ASCII UTF-8 bytes together for names such as café and 用户数.
 local python_word = "[a-zA-Z0-9_\128-\255]+"
 
+-- Leave newlines in place so a multiline import keeps its cursor ranking.
+local function mask(text)
+  return (text:gsub("[^\n]", " "))
+end
+
+local function import_hints(statement)
+  if statement:match("^%s*from[%s%.]") then
+    statement = statement:gsub("^.-[%s%.]import[%s%(\\]", mask)
+  elseif not statement:match("^%s*import%s") then
+    return statement
+  end
+  -- Only the alias is bound after "as". Otherwise importing a.b binds a.
+  return (statement:gsub("[^,]+", function(item)
+    item = item:gsub("^.-%sas[%s\\]", mask)
+    return (item:gsub("%..*$", mask))
+  end))
+end
+
 local function scopes(lines, python, index)
   local rows, scope = {}, {}
   local quote, depth, continued = nil, 0, false
+  local import_start
   for i, text in ipairs(lines) do
     local declaration, blank_scope
     if python then
@@ -94,6 +113,9 @@ local function scopes(lines, python, index)
         local indent = vim.fn.strdisplaywidth(text:match("^%s*"))
         scope = enclosing(scope, indent)
         local header = text:gsub("^%s*async%s+", "")
+        if header:match("^%s*from[%s%.]") or header:match("^%s*import%s") or header:find(";") then
+          import_start = i
+        end
         local class = header:match("^%s*class%s+(.+)")
         local signature = class or header:match("^%s*def%s+(.+)")
         if signature then
@@ -111,6 +133,15 @@ local function scopes(lines, python, index)
       end
     end
     rows[i] = { scope = blank_scope or scope, declaration = declaration, text = text }
+    if import_start and depth == 0 and not continued then
+      local parts = {}
+      for j = import_start, i do parts[#parts + 1] = rows[j].text end
+      local hints = table.concat(parts, "\n"):gsub("[^;]+", import_hints)
+      for j, part in ipairs(vim.split(hints, "\n", { plain = true })) do
+        rows[import_start + j - 1].text = part
+      end
+      import_start = nil
+    end
   end
   return rows
 end

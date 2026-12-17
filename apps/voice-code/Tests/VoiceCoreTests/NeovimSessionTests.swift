@@ -302,3 +302,49 @@ import Testing
     #expect(current.code == "# start\ncount = 1\r\n{'key': 2}\n")
   }
 }
+
+@MainActor @Test func linewisePythonChecksKeepTheSurroundingExpression() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("counts.py")
+  try "data = {\n    '猫': 0,\n    '猫': 0,\n}\n".write(to: file, atomically: true, encoding: .utf8)
+  let server = try await ReadinessHTTPFixture.start(
+    body: #"{"message":{"content":"{\"code\":\"x = 3\",\"question\":\"\"}"}}"#,
+    nextBodies: [#"{"message":{"content":"{\"code\":\"    'dogs': 3,\",\"question\":\"\"}"}}"#])
+  defer { server.stop() }
+  let settings = Settings(
+    whisper: "", model: "", ollama: server.address, codingModel: "fixture",
+    nvim: LocalInstallation().executable("nvim"),
+    socket: folder.appendingPathComponent("lines.sock").path, useContext: true)
+
+  try await withEditor(settings: settings, file: file) {
+    _ = try await ShellFreeProcess.run(
+      executable: settings.neovimPath,
+      arguments: ["--server", settings.socketPath, "--remote-expr", "execute('normal! 3G0V')"],
+      timeout: 5)
+    let context = try await Neovim.capture(settings: settings)
+    try #require(context.mode == "V" && context.selection == "    '猫': 0,\n")
+    func insertEntry() async throws {
+      _ = try await PipelineCoordinator.run(
+        transcript: "replace this entry", mode: .python, intent: .insert,
+        generate: {
+          try await Models.code(
+            instruction: $0, settings: settings, context: context, selectedText: "",
+            placement: PythonPlacement(neovim: context))
+        },
+        deliver: { try await Neovim.insert($0, context: context, settings: settings) })
+    }
+    do {
+      try await insertEntry()
+      Issue.record("A linewise assignment was inserted inside the dictionary")
+    } catch {
+      #expect(error.localizedDescription.contains("Neovim excerpt near line 3"))
+    }
+    try #require(try await Neovim.capture(settings: settings) == context)
+    try await insertEntry()
+    let updated = try await Neovim.capture(settings: settings)
+    #expect(updated.code == "data = {\n    '猫': 0,\n    'dogs': 3,\n}")
+  }
+}

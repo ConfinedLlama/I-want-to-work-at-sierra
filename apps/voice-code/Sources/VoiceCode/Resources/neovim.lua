@@ -304,13 +304,18 @@ function M.capture()
     selection_state = vim.json.encode({ anchor, endpoint, vim.o.selection, vim.wo.virtualedit })
     -- Keep the exact occurrence even when the selection is reversed or its text repeats.
     -- getpos columns are one-based bytes. Virtual positions need not map to source bytes.
-    if mode == "v" and a >= first and b < first + #lines and anchor[4] == 0 and endpoint[4] == 0 then
-      local col = anchor[2] == a and anchor[3] or endpoint[3]
-      if a == b then col = math.min(anchor[3], endpoint[3]) end
-      local offset = col - 1
+    if a >= first and b < first + #lines then
+      local offset = 0
       for i = 1, a - first do offset = offset + #lines[i] + 1 end
-      if #selection > 0 and code:sub(offset + 1, offset + #selection) == selection then
+      if mode == "V" then
         selection_offset = offset
+      elseif anchor[4] == 0 and endpoint[4] == 0 then
+        local col = anchor[2] == a and anchor[3] or endpoint[3]
+        if a == b then col = math.min(anchor[3], endpoint[3]) end
+        offset = offset + col - 1
+        if #selection > 0 and code:sub(offset + 1, offset + #selection) == selection then
+          selection_offset = offset
+        end
       end
     end
   end

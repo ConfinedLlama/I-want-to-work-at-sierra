@@ -24,7 +24,7 @@ public struct EditorContext: Codable, Sendable, Equatable {
   }
   public let selection: String
   public var selectionState: String? = nil
-  /// Zero-based byte offset in the bounded UTF-8 excerpt for characterwise edits.
+  /// Zero-based byte offset of the Visual selection in the bounded UTF-8 excerpt.
   public var selectionOffset: Int? = nil
   public let identifiers: [String]
   public let openFiles: [String]

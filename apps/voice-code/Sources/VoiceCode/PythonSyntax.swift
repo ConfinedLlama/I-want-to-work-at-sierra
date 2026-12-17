@@ -14,7 +14,7 @@ struct PythonPlacement: Sendable, Equatable {
     // A blank line may itself be inside a list or dictionary. Check the whole
     // edit even when the cursor has no neighboring text on that line.
     let cursor = context.mode == "i" || context.mode == "n"
-    if context.mode == "v" || (cursor && context.filetype == "python") {
+    if context.mode == "v" || ((cursor || context.mode == "V") && context.filetype == "python") {
       fragment = context
     } else if cursor, let prefix = Self.linePrefix(context),
       prefix.allSatisfy({ $0 == " " || $0 == "\t" })
@@ -45,13 +45,30 @@ struct PythonPlacement: Sendable, Equatable {
     guard let fragment else { return (Data((indent + reply).utf8), 1) }
     let copy = Data(fragment.code.utf8)
     let start: Int
-    if fragment.mode == "v" {
-      guard let offset = fragment.selectionOffset, copy.indices.contains(offset),
-        !fragment.selection.isEmpty, copy[offset...].starts(with: fragment.selection.utf8)
-      else {
-        throw VoiceError.message(
-          "Cannot locate the selection in the Neovim excerpt. Select complete lines and retry. Nothing was inserted."
-        )
+    var selected = Data(fragment.selection.utf8)
+    var replacement = reply
+    if fragment.mode == "v" || fragment.mode == "V" {
+      let linewise = fragment.mode == "V"
+      // Rows share their separators with the excerpt. The bridge adds a
+      // synthetic final LF to the selection, even on the last empty line.
+      let missingSelection = VoiceError.message(
+        "Cannot locate the selection in the Neovim excerpt. Select a smaller range and retry. Nothing was inserted."
+      )
+      if linewise {
+        guard selected.last == 10 else { throw missingSelection }
+        selected.removeLast()
+        replacement = reply.replacingOccurrences(of: "\r\n", with: "\n")
+          .replacingOccurrences(of: "\r", with: "\n")
+        if replacement.last == "\n" { replacement.removeLast() }
+      }
+      guard let offset = fragment.selectionOffset, (0...copy.count).contains(offset),
+        !fragment.selection.isEmpty, copy[offset...].starts(with: selected)
+      else { throw missingSelection }
+      if linewise {
+        let end = offset + selected.count
+        guard offset == 0 || copy[offset - 1] == 10, end == copy.count || copy[end] == 10 else {
+          throw missingSelection
+        }
       }
       start = offset
     } else if fragment.selection.isEmpty, let prefix = Self.linePrefix(fragment) {
@@ -62,12 +79,12 @@ struct PythonPlacement: Sendable, Equatable {
         "Cannot locate the cursor in the Neovim excerpt. Move the cursor and retry. Nothing was inserted."
       )
     }
-    let end = start + fragment.selection.utf8.count
+    let end = start + selected.count
     let data = try JSONSerialization.data(withJSONObject: [
       "before": String(decoding: copy[..<start], as: UTF8.self),
-      "selected": fragment.selection,
+      "selected": String(decoding: selected, as: UTF8.self),
       "after": String(decoding: copy[end...], as: UTF8.self),
-      "reply": reply,
+      "reply": replacement,
       "clipped": fragment.startLine > 1,
     ])
     return (data, fragment.startLine)

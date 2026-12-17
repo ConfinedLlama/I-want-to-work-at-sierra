@@ -113,6 +113,10 @@ for _, case in ipairs(selections) do
     local offset = snapshot.selectionOffset
     check(offset and snapshot.code:sub(offset + 1, offset + #case[4]) == case[4],
       case[1] .. " maps to the selected bytes in the excerpt")
+  elseif mode == "V" then
+    local offset = snapshot.selectionOffset
+    check(offset and snapshot.code:sub(offset + 1, offset + #case[4] - 1) == case[4]:sub(1, -2),
+      case[1] .. " maps to whole rows even at end of file")
   end
   check(vim.api.nvim_get_mode().mode == mode and vim.api.nvim_buf_get_changedtick(0) == tick,
     case[1] .. " capture preserves editor state")

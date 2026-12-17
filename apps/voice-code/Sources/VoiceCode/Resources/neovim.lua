@@ -352,6 +352,21 @@ local function replace_characters(selection, text)
   vim.cmd("normal! \27")
 end
 
+-- A linewise edit replaces rows. The final newline terminates the last
+-- replacement row and must neither join the next row nor add one at EOF.
+local function replace_lines(selection, text)
+  local first = math.min(vim.fn.line("v"), vim.fn.line(".")) - 1
+  local selected = vim.split(selection:sub(1, -2), "\n", { plain = true })
+  local stop = first + #selected
+  local actual = vim.api.nvim_buf_get_lines(0, first, stop, true)
+  if not vim.deep_equal(actual, selected) then error("Cannot locate the selected lines") end
+  local normalized = text:gsub("\r\n?", "\n"):gsub("\n$", "")
+  local replacement = vim.split(normalized, "\n", { plain = true })
+  vim.api.nvim_buf_set_lines(0, first, stop, true, replacement)
+  vim.api.nvim_win_set_cursor(0, { first + 1, 0 })
+  vim.cmd("normal! \27")
+end
+
 function M.apply(path)
   local payload = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   local before, now = payload.context, M.capture()
@@ -370,6 +385,8 @@ function M.apply(path)
   end
   if now.mode == "v" then
     replace_characters(now.selection, payload.text)
+  elseif now.mode == "V" then
+    replace_lines(now.selection, payload.text)
   elseif not vim.api.nvim_paste(payload.text, true, -1) then
     error("Neovim refused the paste")
   end

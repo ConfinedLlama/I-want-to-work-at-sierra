@@ -41,6 +41,10 @@ def parses(source):
     return True
 
 
+def indentation(line):
+    return re.match(r"[ \t\f]*", line).group()
+
+
 def selected_source(before, selected, after, reply, clipped):
     """Check the whole edit first, then remove only incomplete excerpt edges."""
     original = before + selected + after
@@ -57,7 +61,7 @@ def selected_source(before, selected, after, reply, clipped):
         # Only a dedent can end a partial outer suite. Keep same-level
         # statements, including decorators and the try owning a handler.
         if row <= first and level != 0:
-            indent = len(re.match(r"[ \t\f]*", lines[row]).group().expandtabs())
+            indent = len(indentation(lines[row]).expandtabs())
             if level is None or indent < level:
                 start, level = row, indent
         # Only discard a trailing run of incomplete logical lines. A complete
@@ -68,6 +72,11 @@ def selected_source(before, selected, after, reply, clipped):
     header = "if True:\n" if level else ""
     left = header + before[len("".join(lines[:start])):]
     right = after[:len(after) - len("".join(lines[stop:]))]
+    if stop < len(lines):
+        # An unfinished statement can be the only visible body of the edited
+        # header. Keep its indentation in the parser copy so a replacement
+        # cannot orphan that body and a valid rename still has a suite.
+        right += indentation(lines[stop]) + "pass"
     return left + reply + right, start - bool(header)
 
 

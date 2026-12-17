@@ -627,3 +627,32 @@ func replacingBrokenTryOrHandlerKeepsTheOtherHalf(startLine: Int, missingTry: Bo
     try await PythonSyntax.validate("if ready:", placement: placement)
   }
 }
+
+@Test(arguments: [1, 32], ["\"\"\"A long description", "return calculate(", "if ready:"])
+func headerEditsRetainTheIndentationOfAnUnfinishedBody(startLine: Int, opening: String) async throws
+{
+  let method = startLine > 1
+  let indent = method ? "    " : ""
+  let before = method ? "        return 0\n\n    " : "import app\n\n"
+  let selected = "def price():"
+  let body = "\n\(indent)    # price calculation\n\(indent)    \(opening)"
+  let placement = PythonPlacement(
+    neovim: EditorContext(
+      file: "price.py", filetype: "python", buffer: 1, window: 1, changedtick: 3,
+      row: startLine + 2, column: indent.utf8.count, mode: "v", startLine: startLine,
+      code: before + selected + body, selection: selected, selectionOffset: before.utf8.count,
+      identifiers: [], openFiles: []))
+  // An assignment would leave the body indented without a containing block.
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("price = 10", placement: placement)
+  }
+  try await PythonSyntax.validate("def new_price():", placement: placement)
+}
+
+@Test func decoratorSurvivesRenamingAFunctionWithAClippedDocstring() async throws {
+  let placement = reportPlacement("@cache\ndef price", "():\n\t\"\"\"More text", startLine: 1)
+  try await PythonSyntax.validate("_with_tax", placement: placement)
+  await #expect(throws: VoiceError.self) {
+    try await PythonSyntax.validate("(): pass #", placement: placement)
+  }
+}

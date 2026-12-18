@@ -8,6 +8,7 @@ struct PythonQuestion: Sendable {
   let selectedText: String
   var question: String
   var placement: PythonPlacement = .standalone
+  var destination: Destination = .focusedApp
   var history: [ClarificationTurn] = []
 
   mutating func respond(_ answer: String) async throws -> CodeReply {

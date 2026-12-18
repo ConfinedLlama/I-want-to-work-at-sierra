@@ -223,6 +223,73 @@ import Testing
     #expect(model.result == "user_count -= 3")
     #expect(model.pendingQuestion == nil)
     #expect(try await Neovim.capture(settings: model.settings) == original)
+    #expect(model.previewTarget == original)
+  }
+}
+
+@MainActor @Test func reviewedPreviewInsertsOnceAndNeverFollowsAMovedCursor() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("review.py")
+  try "\n\n".write(to: file, atomically: true, encoding: .utf8)
+  let model = AppModel(captureTarget: {
+    Issue.record("A preview must never capture a paste target")
+    return nil
+  })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.settings.socket = folder.appendingPathComponent("review.sock").path
+  model.settings.useContext = true
+  model.input = "# reviewed"
+  try await withEditor(settings: model.settings, file: file) {
+    let original = try await Neovim.capture(settings: model.settings)
+    model.tryInstruction()
+    try await waitForConnection(model)
+    #expect(model.context == original)
+    #expect(model.previewTarget == nil)
+    model.destination = .neovim
+    model.insertPreview()
+    #expect(!model.busy)
+    model.tryInstruction()
+    try await waitForConnection(model)
+    try #require(model.previewTarget == original)
+    model.destination = .focusedApp
+    model.destination = .neovim
+    #expect(model.previewTarget == nil)
+    model.tryInstruction()
+    try await waitForConnection(model)
+    try #require(model.previewTarget == original)
+    let socket = model.settings.socket
+    model.settings.socket = ""
+    model.settings.socket = socket
+    #expect(model.previewTarget == nil)
+    model.tryInstruction()
+    try await waitForConnection(model)
+    try #require(model.previewTarget == original)
+    _ = try await ShellFreeProcess.run(
+      executable: model.settings.neovimPath,
+      arguments: ["--server", socket, "--remote-expr", "execute('normal! G0')"], timeout: 5)
+    let moved = try await Neovim.capture(settings: model.settings)
+    try #require(moved.row != original.row)
+    model.insertPreview()
+    try await waitForConnection(model)
+    #expect(model.isError)
+    #expect(model.result == "# reviewed")
+    #expect(model.previewTarget == nil)
+    #expect(try await Neovim.capture(settings: model.settings) == moved)
+
+    model.tryInstruction()
+    try await waitForConnection(model)
+    try #require(model.previewTarget == moved)
+    model.insertPreview()
+    model.insertPreview()
+    try await waitForConnection(model)
+    #expect(!model.isError)
+    #expect(model.previewTarget == nil)
+    model.insertPreview()
+    #expect(!model.busy)
+    #expect(try await Neovim.capture(settings: model.settings).code == "\n# reviewed")
   }
 }
 

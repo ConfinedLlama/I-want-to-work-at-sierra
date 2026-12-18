@@ -190,7 +190,7 @@ struct Dashboard: View {
             Button("Dismiss") { model.dismissQuestion() }
           }
           Text(
-            "Type an answer or record one and choose Finish recording. The reply uses the original context and stays here for you to copy."
+            "Type an answer or record one and choose Finish recording. Review the preview before inserting or copying it."
           )
           .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.disabled(model.busy)
@@ -292,8 +292,21 @@ struct Dashboard: View {
         HStack {
           Text("Latest result").font(.headline)
           Spacer()
+          if model.previewTarget != nil {
+            Button("Insert into Neovim", systemImage: "text.insert") { model.insertPreview() }
+              .buttonStyle(.borderedProminent)
+              .accessibilityIdentifier("insertPreview")
+              .disabled(model.busy)
+          }
           Button("Copy", systemImage: "doc.on.doc") { model.copyResult() }.disabled(
             model.busy || model.result.isEmpty)
+        }
+        if let target = model.previewTarget {
+          let action = target.mode == "v" || target.mode == "V" ? "Replace selection" : "Insert"
+          let file = target.file.isEmpty ? "Unnamed buffer" : target.file
+          Label("\(action) · \(file) · Line \(target.row)", systemImage: "doc.text")
+            .font(.system(.caption, design: .monospaced))
+            .lineLimit(1).truncationMode(.middle).help(file)
         }
         if !model.transcript.isEmpty, model.transcript != model.result {
           Text("You said: \(model.transcript)").font(.callout).foregroundStyle(.secondary)

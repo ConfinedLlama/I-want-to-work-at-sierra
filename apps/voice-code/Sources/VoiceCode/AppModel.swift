@@ -41,7 +41,13 @@ enum VoiceNotice: String {
   @Published var mode: VoiceMode = .dictation
   @Published var destination: Destination = .focusedApp {
     didSet {
-      if oldValue != destination { clearUnusedConnectionError() }
+      if oldValue != destination {
+        if previewTarget != nil && !busy && !isError {
+          message = "Destination changed. The previous result is available to copy."
+        }
+        previewTarget = nil
+        clearUnusedConnectionError()
+      }
     }
   }
   @Published var phase: Phase = .ready
@@ -49,6 +55,7 @@ enum VoiceNotice: String {
     didSet {
       if oldValue.useContext != settings.useContext { clearUnusedConnectionError() }
       guard oldValue.socket != settings.socket || oldValue.nvim != settings.nvim else { return }
+      previewTarget = nil
       context = nil
       contextNotice = nil
       if !busy {
@@ -58,7 +65,8 @@ enum VoiceNotice: String {
     }
   }
   @Published var transcript = ""
-  @Published var result = ""
+  @Published private(set) var result = ""
+  @Published private(set) var previewTarget: EditorContext?
   @Published var message = "Tap the recording shortcut in a text field, or hold it while you speak."
   @Published private(set) var shortcutPreset: ShortcutPreset
   @Published private(set) var shortcutConflict: ShortcutConflict?
@@ -364,6 +372,7 @@ enum VoiceNotice: String {
   // An interrupted recording or failed import has no replacement for the user's draft.
   private func beginRequest(_ text: String) {
     clearQuestion()
+    previewTarget = nil
     transcript = text
     result = ""
   }
@@ -507,9 +516,7 @@ enum VoiceNotice: String {
         self.result = text
         self.phase = .delivering
         if snapshotDestination == .neovim, let snapshotContext {
-          try await Neovim.insert(text, context: snapshotContext, settings: settings)
-          self.message = "Inserted into Neovim. Undo with u."
-          self.announce(.inserted)
+          try await self.insertInNeovim(text, context: snapshotContext, settings: settings)
         } else if let snapshotTarget {
           if let refusal = snapshotTarget.refusal { throw VoiceError.message(refusal.rawValue) }
           try await snapshotTarget.paste(text, mode: snapshotMode)
@@ -526,12 +533,56 @@ enum VoiceNotice: String {
       pendingQuestion = PythonQuestion(
         instruction: transcript, settings: settings, context: snapshotContext,
         selectedText: snapshotTarget?.selectedText ?? "", question: clarification,
-        placement: placement)
+        placement: placement, destination: snapshotDestination)
       message = "Answer the question in VoiceCode to preview your Python."
       announce(.clarify)
     } else if !deliver {
-      message = "Ready to copy. Preview does not insert text."
-      announce(.preview)
+      finishPreview(context: snapshotContext, requested: settings, destination: snapshotDestination)
+    }
+  }
+
+  private func finishPreview(
+    context: EditorContext?, requested: Settings, destination original: Destination
+  ) {
+    // Focused-app previews may also include Neovim hints. Only an explicit
+    // Neovim destination has been checked against that buffer for insertion.
+    if original == .neovim, destination == .neovim, requested.socketPath == settings.socketPath,
+      requested.neovimPath == settings.neovimPath, let context, context.sessionID != nil,
+      ["n", "i", "v", "V"].contains(context.mode)
+    {
+      previewTarget = context
+    }
+    message =
+      previewTarget == nil
+      ? "Ready to copy. Preview does not insert text."
+      : "Ready to copy or insert into Neovim. Review the result below."
+    announce(.preview)
+  }
+
+  private func insertInNeovim(_ text: String, context: EditorContext, settings: Settings)
+    async throws
+  {
+    try await Neovim.insert(text, context: context, settings: settings)
+    message = "Inserted into Neovim. Undo with u."
+    announce(.inserted)
+  }
+
+  func insertPreview() {
+    guard !busy, destination == .neovim, let previewTarget, !result.isEmpty else { return }
+    // Consume the original snapshot before dispatch. A repeated click or a
+    // timeout must never retarget a fresh capture or insert the same text twice.
+    self.previewTarget = nil
+    phase = .delivering
+    isError = false
+    message = "Checking the original Neovim target..."
+    operation = Task { [settings, result] in
+      defer {
+        operation = nil
+        phase = .ready
+      }
+      do {
+        try await insertInNeovim(result, context: previewTarget, settings: settings)
+      } catch { fail(error) }
     }
   }
 
@@ -576,7 +627,7 @@ enum VoiceNotice: String {
     phase = .generating
     message = "Updating the Python preview..."
     isError = false
-    // The user is now in VoiceCode. Never paste into the previous field or editor.
+    // An answer only builds a preview. Insertion requires a separate action.
     var next = original
     let output = try await next.respond(reply)
     try Task.checkCancellation()
@@ -587,8 +638,8 @@ enum VoiceNotice: String {
     clearQuestion()
     if output.clarification.isEmpty {
       result = output.code
-      message = "Ready to copy. Preview does not insert text."
-      announce(.preview)
+      finishPreview(
+        context: original.context, requested: original.settings, destination: original.destination)
     } else if next.history.count < 3 {
       pendingQuestion = next
       message = "One more detail is needed."

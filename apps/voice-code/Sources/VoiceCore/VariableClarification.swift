@@ -3,8 +3,22 @@ import Foundation
 /// Match a spoken phrase against whole identifier words, preserving the
 /// editor spelling and priority order for questions and generated code.
 private struct CounterMatches {
+  static let positions = ["first", "second", "third", "fourth"]
+
   let exact: [String]
   let choices: [String]
+
+  var displayed: ArraySlice<String> { choices.prefix(Self.positions.count) }
+
+  func resolveAnswer(_ phrase: String) -> [String] {
+    let named = CounterMatches(phrase, in: choices).exact
+    let ordinal = phrase.hasSuffix(" one") ? String(phrase.dropLast(4)) : phrase
+    guard let index = Self.positions.firstIndex(of: ordinal), displayed.indices.contains(index)
+    else { return named }
+    // A literal name such as second_one can sound like a different choice.
+    let choice = displayed[index]
+    return named.isEmpty || named == [choice] ? [choice] : []
+  }
 
   init(_ phrase: String, in identifiers: [String]) {
     var full: [String] = []
@@ -71,7 +85,7 @@ extension CodeReply {
       guard
         let match = spoken.wholeMatch(of: #/^(?:the )?([a-z][a-z0-9_]*(?: [a-z0-9_]+)*)[.!?]?$/#)
       else { return nil }
-      matches = CounterMatches(String(match.1), in: names.choices).exact
+      matches = names.resolveAnswer(String(match.1))
     }
     guard matches.count == 1, let exact = matches.first,
       exact.wholeMatch(of: #/[A-Za-z][A-Za-z0-9_]*/#) != nil
@@ -126,10 +140,12 @@ extension CodeReply {
       return CodeReply(code: "", clarification: "Which variable name should I use for the \(noun)?")
     }
     guard let context, context.filetype == "python" else { return nil }
-    let candidates = CounterMatches(noun, in: context.identifiers).choices
-    guard candidates.count >= 2 else { return nil }
-    let examples = candidates.prefix(4).joined(separator: ", ")
-    let choices = candidates.count > 4 ? examples + ", or another name" : examples
+    let candidates = CounterMatches(noun, in: context.identifiers)
+    guard candidates.choices.count >= 2 else { return nil }
+    let examples = candidates.displayed.joined(separator: ", ")
+    let choices =
+      candidates.choices.count > candidates.displayed.count
+      ? examples + ", or another name" : examples
     return CodeReply(code: "", clarification: "Which \(noun) do you mean? \(choices)")
   }
 }

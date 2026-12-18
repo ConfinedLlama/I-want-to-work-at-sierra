@@ -129,10 +129,35 @@ private func counters(
   }
   #expect(resolve("The user\ncount.") == "user_count -= 4")
   #expect(resolve("order_count") == "order_count -= 4")
+  #expect(resolve("First!") == "order_count -= 4")
+  #expect(resolve("The SECOND\none.") == "user_count -= 4")
+  #expect(resolve("the third one") == nil)
+  #expect(resolve("second one by 7") == nil)
+  #expect(resolve("second", question: "What amount?") == nil)
   #expect(resolve("order_count", question: "What amount?") == nil)
   for answer in ["count", "order count by 7", "user", "other count", "order_count; pass"] {
     #expect(resolve(answer) == nil)
   }
+}
+
+@Test func ordinalRepliesOnlySelectVisibleUnambiguousChoices() throws {
+  func answer(_ text: String, in context: EditorContext, noun: String = "count") throws -> String? {
+    let request = "Increment the \(noun)."
+    let question = try #require(
+      CodeReply.variableQuestion(instruction: request, context: context, selectedText: ""))
+    return CodeReply.counterUpdate(
+      instruction: request, context: context, selectedText: "",
+      clarification: ClarificationTurn(question: question.clarification, answer: text)
+    )?.code
+  }
+  let many = counters(["a_count", "b_count", "c_count", "user_count", "order_count"])
+  #expect(try answer("Fourth one.", in: many) == "user_count += 1")
+  #expect(try answer("the fifth one", in: many) == nil)
+  #expect(try answer("order count", in: many) == "order_count += 1")
+  let literal = counters(
+    ["second_one", "other_one"], excerpt: "second_one = 1\nother_one = 2\n")
+  #expect(try answer("the second one", in: literal, noun: "one") == nil)
+  #expect(try answer("second_one", in: literal, noun: "one") == "second_one += 1")
 }
 
 @Test func ambiguousUpdateRequiresMultipleSuffixMatchesAndNoExplicitTarget() {

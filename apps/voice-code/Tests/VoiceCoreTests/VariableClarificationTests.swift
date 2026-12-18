@@ -169,3 +169,21 @@ private func counters(
     CodeReply.variableQuestion(
       instruction: "rename it", context: onName, selectedText: "") == nil)
 }
+
+@Test func sharedSpokenSpellingsNeverPickOneCounterSilently() throws {
+  let context = counters(
+    ["userCount", "user_count", "discount"], excerpt: "userCount = 1\nuser_count = 2\n")
+  let instruction = "Increment the user count."
+  let question = try #require(
+    CodeReply.variableQuestion(instruction: instruction, context: context, selectedText: ""))
+  #expect(question.clarification.contains("userCount, user_count"))
+  #expect(
+    CodeReply.counterUpdate(instruction: instruction, context: context, selectedText: "") == nil)
+  let answer = ClarificationTurn(question: question.clarification, answer: "user_count")
+  let result = CodeReply.counterUpdate(
+    instruction: instruction, context: context, selectedText: "", clarification: answer)
+  #expect(result?.code == "user_count += 1")
+  #expect(
+    SpeechInput.whisperPrompt(identifiers: ["HTTPRequestCount", "http_request_count", "webID"])
+      == "HTTP Request Count, web ID.")
+}

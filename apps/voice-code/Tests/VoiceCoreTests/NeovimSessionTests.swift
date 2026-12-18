@@ -348,3 +348,40 @@ import Testing
     #expect(updated.code == "data = {\n    '猫': 0,\n    'dogs': 3,\n}")
   }
 }
+
+@MainActor @Test func spokenNamesKeepPythonSpellingAndAskAboutSharedEndings() async throws {
+  let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let file = folder.appendingPathComponent("totals.py")
+  let model = AppModel(captureTarget: { nil })
+  model.settings.nvim = LocalInstallation().executable("nvim")
+  model.settings.ollama = "invalid"
+  model.settings.socket = folder.appendingPathComponent("names.sock").path
+  model.destination = .neovim
+  model.mode = .python
+  try "apiRequestCount = 4\nweb_request_count = 3\n\n".write(
+    to: file, atomically: true, encoding: .utf8)
+  try await withEditor(settings: model.settings, file: file) {
+    _ = try await ShellFreeProcess.run(
+      executable: model.settings.neovimPath,
+      arguments: ["--server", model.settings.socket, "--remote-expr", "execute('normal! G0')"],
+      timeout: 5)
+    let original = try await Neovim.capture(settings: model.settings)
+    model.input = "Increment the API request count by two."
+    model.tryInstruction()
+    try await waitForConnection(model)
+    #expect(model.result == "apiRequestCount += 2")
+    model.input = "Decrease the request count by three."
+    model.tryInstruction()
+    try await waitForConnection(model)
+    let question = try #require(model.pendingQuestion?.question)
+    #expect(question.contains("apiRequestCount") && question.contains("web_request_count"))
+    model.answer = "API request count."
+    model.answerQuestion()
+    try await waitForConnection(model)
+    #expect(model.result == "apiRequestCount -= 3")
+    #expect(try await Neovim.capture(settings: model.settings) == original)
+  }
+}

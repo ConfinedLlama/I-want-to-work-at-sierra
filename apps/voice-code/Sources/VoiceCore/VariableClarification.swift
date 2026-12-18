@@ -1,5 +1,28 @@
 import Foundation
 
+/// Match a spoken phrase against whole identifier words, preserving the
+/// editor spelling and priority order for questions and generated code.
+private struct CounterMatches {
+  let exact: [String]
+  let choices: [String]
+
+  init(_ phrase: String, in identifiers: [String]) {
+    var full: [String] = []
+    var endings: [String] = []
+    for identifier in identifiers {
+      let spelling = identifier.lowercased()
+      let spoken = SpeechInput.spokenName(identifier).lowercased()
+      if spelling == phrase || (!phrase.contains("_") && spoken == phrase) {
+        full.append(identifier)
+      } else if spoken.hasSuffix(" " + phrase) || spelling.hasSuffix("_" + phrase) {
+        endings.append(identifier)
+      }
+    }
+    exact = full
+    choices = full.isEmpty ? endings : full
+  }
+}
+
 extension CodeReply {
   /// Resolve a narrow arithmetic edit only when both the instruction and the
   /// adjacent Python assignments identify the same single counter.
@@ -34,12 +57,12 @@ extension CodeReply {
       guard verb == "increment" || verb == "decrement" else { return nil }
       amount = 1
     }
-    var name = words.joined(separator: "_")
+    let names = CounterMatches(words.joined(separator: " "), in: context.identifiers)
+    var matches = names.exact
     if let clarification {
       // Only answer the local name question. A model's follow-up may be
       // about something else, and an answer can also revise the instruction.
-      guard words.count == 1, clarification.answer.utf8.count <= 256,
-        context.identifiers.filter({ $0.lowercased().hasSuffix("_" + name) }).count >= 2,
+      guard names.choices.count >= 2, clarification.answer.utf8.count <= 256,
         variableQuestion(instruction: instruction, context: context, selectedText: selectedText)?
           .clarification == clarification.question
       else { return nil }
@@ -48,11 +71,8 @@ extension CodeReply {
       guard
         let match = spoken.wholeMatch(of: #/^(?:the )?([a-z][a-z0-9_]*(?: [a-z0-9_]+)*)[.!?]?$/#)
       else { return nil }
-      let answer = match.1.replacingOccurrences(of: " ", with: "_")
-      guard answer.hasSuffix("_" + name) else { return nil }
-      name = answer
+      matches = CounterMatches(String(match.1), in: names.choices).exact
     }
-    let matches = context.identifiers.filter { $0.lowercased() == name }
     guard matches.count == 1, let exact = matches.first,
       exact.wholeMatch(of: #/[A-Za-z][A-Za-z0-9_]*/#) != nil
     else { return nil }
@@ -97,20 +117,16 @@ extension CodeReply {
           code: "", clarification: "Which name or piece of code should I change, and how?")
       }
     }
+    guard command.utf8.count <= 256 else { return nil }
     let update =
-      #/^(?:please\s+)?(?:increment|decrement|increase|decrease)\s+(the\s+)?([\p{L}][\p{L}\p{N}_]*)(?:\s+by\s+[\p{L}\p{N}_]+)?[.!?]?$/#
+      #/^(?:please\s+)?(?:increment|decrement|increase|decrease)\s+(the\s+)?([\p{L}][\p{L}\p{N}_]*(?:\s+[\p{L}\p{N}_]+)*?)(?:\s+by\s+[\p{L}\p{N}_]+)?[.!?]?$/#
     guard let match = command.wholeMatch(of: update) else { return nil }
-    let noun = String(match.2)
-    if context == nil, match.1 != nil, !noun.contains("_") {
+    let noun = match.2.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    if context == nil, match.1 != nil, !noun.contains("_"), !noun.contains(" ") {
       return CodeReply(code: "", clarification: "Which variable name should I use for the \(noun)?")
     }
     guard let context, context.filetype == "python" else { return nil }
-    var candidates: [String] = []
-    for identifier in context.identifiers {
-      let name = identifier.lowercased()
-      if name == noun { return nil }
-      if name.hasSuffix("_" + noun) { candidates.append(identifier) }
-    }
+    let candidates = CounterMatches(noun, in: context.identifiers).choices
     guard candidates.count >= 2 else { return nil }
     let examples = candidates.prefix(4).joined(separator: ", ")
     let choices = candidates.count > 4 ? examples + ", or another name" : examples

@@ -2,6 +2,14 @@ import AVFoundation
 import Foundation
 
 public enum SpeechInput {
+  static func spokenName(_ identifier: String) -> String {
+    // Split both userCount and HTTPRequest, leaving initialisms together.
+    identifier.replacingOccurrences(
+      of: #"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"#,
+      with: " ", options: .regularExpression
+    ).split(separator: "_").joined(separator: " ")
+  }
+
   /// Whisper imitates the formatting of its prompt. Keep the original identifiers
   /// in EditorContext for Python, but give the speech model their spoken forms.
   public static func whisperPrompt(identifiers: [String]) -> String? {
@@ -9,8 +17,8 @@ public enum SpeechInput {
     var seen: Set<String> = []
     for name in identifiers.prefix(60) {
       guard name.utf8.count <= 64 else { continue }
-      let words = name.split(separator: "_").joined(separator: " ")
-      guard !words.isEmpty, seen.insert(words).inserted else { continue }
+      let words = spokenName(name)
+      guard !words.isEmpty, seen.insert(words.lowercased()).inserted else { continue }
       let separator = prompt.isEmpty ? "" : ", "
       // Leave room for the period, dropping whole terms in editor priority order.
       guard prompt.utf8.count + separator.utf8.count + words.utf8.count < 384 else { break }

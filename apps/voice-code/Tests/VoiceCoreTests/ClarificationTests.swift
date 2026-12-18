@@ -249,7 +249,8 @@ private struct SentInstruction: Decodable {
       Issue.record("A spoken answer read a focused field")
       return nil
     },
-    recorder: device, announce: { notices.append($0) }, presentOverlay: { _ in })
+    recorder: device, shortcutClock: { 3 }, announce: { notices.append($0) },
+    presentOverlay: { _ in })
   model.mode = .python
   model.settings.useContext = false
   model.settings.ollama = server.address

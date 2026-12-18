@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Carbon
 import SwiftUI
 import VoiceCore
 
@@ -81,6 +82,8 @@ enum VoiceNotice: String {
   private let presentOverlay: @MainActor (AppModel) -> Void
   static let recordingLimit = 120
   private let recordingClock: @MainActor () -> ContinuousClock.Instant
+  private let shortcutClock: @MainActor () -> TimeInterval
+  private var listeningSince: TimeInterval = 0
   private var meter: Task<Void, Never>?
   private var pressedKeys: Set<ShortcutKey> = []
   private var holdStartedAt: TimeInterval?
@@ -102,6 +105,7 @@ enum VoiceNotice: String {
     captureTarget: @escaping @MainActor () -> PasteTarget? = PasteTarget.capture,
     recorder: any RecordingDevice = Recorder(),
     recordingClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+    shortcutClock: @escaping @MainActor () -> TimeInterval = { GetCurrentEventTime() },
     shortcutInstaller: any ShortcutInstalling = GlobalShortcuts.shared,
     shortcutDefaults: UserDefaults = .standard,
     announce: @escaping @MainActor (VoiceNotice) -> Void = { _ in },
@@ -113,6 +117,7 @@ enum VoiceNotice: String {
     shortcutPreset = ShortcutPreset.saved(in: shortcutDefaults)
     self.recorder = recorder
     self.recordingClock = recordingClock
+    self.shortcutClock = shortcutClock
     self.presentOverlay = presentOverlay
     self.captureTarget = captureTarget
   }
@@ -162,7 +167,7 @@ enum VoiceNotice: String {
       let start = holdStartedAt
       holdStartedAt = nil
       guard let start, time >= start + 0.3 else { return }
-      if phase == .recording || phase == .preparingRecording { toggle() }
+      if phase == .recording || phase == .preparingRecording { toggleFromShortcut(at: time) }
       return
     }
     guard pressedKeys.insert(key).inserted else { return }
@@ -171,8 +176,18 @@ enum VoiceNotice: String {
       if !busy { mode = mode == .dictation ? .python : .dictation }
     case .record:
       let starting = !busy
-      toggle()
+      toggleFromShortcut(at: time)
       if starting { holdStartedAt = time }
+    }
+  }
+
+  private func toggleFromShortcut(at time: TimeInterval) {
+    // Microphone startup can block dispatch of a release or second tap.
+    // Compare Carbon timestamps so a queued stop cannot submit a late clip.
+    if phase == .recording && time < listeningSince {
+      cancelOperation()
+    } else {
+      toggle()
     }
   }
 
@@ -239,6 +254,7 @@ enum VoiceNotice: String {
         }
         try await recorder.start(limit: TimeInterval(Self.recordingLimit))
         try Task.checkCancellation()
+        listeningSince = shortcutClock()
         phase = .recording
         seconds = 0
         level = 0

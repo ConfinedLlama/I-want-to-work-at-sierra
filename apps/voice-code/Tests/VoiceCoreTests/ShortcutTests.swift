@@ -25,9 +25,11 @@ import Testing
   }
 
   var now = ContinuousClock.now
+  var eventTime: TimeInterval = 0
   func model() -> AppModel {
     let model = AppModel(
-      captureTarget: { nil }, recorder: self, recordingClock: { self.now }, presentOverlay: { _ in }
+      captureTarget: { nil }, recorder: self, recordingClock: { self.now },
+      shortcutClock: { self.eventTime }, presentOverlay: { _ in }
     )
     model.settings.useContext = false
     return model
@@ -231,4 +233,28 @@ import Testing
   try await waitForPhase(.ready, on: model)
   #expect(model.result == "a preview")
   #expect(recorder.starts == 0)
+}
+
+@MainActor @Test(arguments: [true, false])
+func shortcutFinishQueuedDuringStartupDiscardsTheClip(held: Bool) async throws {
+  let recorder = RecorderProbe()
+  let model = recorder.model()
+  model.shortcut(.record, down: true, time: 10)
+  if !held { model.shortcut(.record, down: false, time: 10.1) }
+  recorder.eventTime = 10.5
+  try await waitForPhase(.recording, on: model)
+  // The event loop was busy starting the microphone. The release or
+  // second tap occurred before Listening, despite reaching us after it.
+  model.shortcut(.record, down: !held, time: 10.4)
+  if !held { model.shortcut(.record, down: false, time: 10.6) }
+  #expect(model.phase == .ready)
+  #expect(!model.isError)
+  #expect(recorder.finishes == 0)
+  #expect(recorder.cleanups == 1)
+
+  recorder.eventTime = 11.2
+  model.shortcut(.record, down: true, time: 11)
+  try await waitForPhase(.recording, on: model)
+  model.shortcut(.record, down: false, time: 11.5)
+  #expect(recorder.finishes == 1)
 }

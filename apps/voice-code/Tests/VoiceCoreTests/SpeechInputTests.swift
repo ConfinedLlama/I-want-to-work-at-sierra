@@ -176,3 +176,29 @@ private func whisperRange(_ samples: [Int16]) async throws -> String {
   #expect(try await whisperRange(quietEnding + silence) == "0,31110")
   #expect(try await whisperRange(quietEnding) == "0")
 }
+
+// Repeat a fixed, balanced sequence so the tests have reproducible low-level
+// broadband padding on both sides of a known signal.
+private func noise(_ peak: Int16) -> [Int16] {
+  let block: [Int16] = [1, 1, 1, 1, 1, -1, -1, 1, -1, 1, -1, -1, 1, -1, -1, -1]
+  return Array(repeating: block.map { $0 * peak }, count: 3_000).flatMap { $0 }
+}
+
+@Test(arguments: [Int16(1), 16, 48])
+func faintNoiseCannotStartWhisperOrExtendTheRecording(peak: Int16) async throws {
+  let padding = noise(peak)
+  await #expect(throws: VoiceError.self) { try await whisperRange(padding) }
+  // A quiet 250 Hz wave has less peak amplitude than some of the noise.
+  let word = (0..<1600).map { Int16(30 * sin(Double($0) * .pi / 32)) }
+  #expect(try await whisperRange(padding + word + padding) == "2000,2100")
+  // Never remove a pause between words.
+  let pair = word + padding + word
+  #expect(try await whisperRange(padding + pair + padding) == "2000,5200")
+}
+
+@Test func quietTonesDoNotLookLikeRandomPadding() async throws {
+  // A 4 kHz tone changes sign about as often as noise but repeats regularly.
+  let tone = Array(repeating: [24, 24, -24, -24] as [Int16], count: 400).flatMap { $0 }
+  let padding = noise(16)
+  #expect(try await whisperRange(padding + tone + padding) == "2000,2100")
+}

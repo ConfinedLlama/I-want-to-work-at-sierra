@@ -59,10 +59,14 @@ public enum SpeechInput {
       try file.read(into: buffer)
       let frames = Int(buffer.frameLength)
       guard frames > 0 else { break }
-      // Some files encode silence at a fixed nonzero level. Preserve even a
-      // one-bit change, including one exactly between windows.
       let window = UnsafeBufferPointer(start: samples, count: frames)
       if start == 0 { initialLevel = samples[0] }
+      if faintNoise(window) {
+        activeWindows = 0
+        continue
+      }
+      // Compare against the initial level to retain quiet onsets, including
+      // a one-bit step exactly between two windows.
       if firstSound == nil, window.contains(where: { $0 != initialLevel }) {
         firstSound = start
       }
@@ -85,8 +89,25 @@ public enum SpeechInput {
     return nil
   }
 
-  // Whisper can invent words in a silent final segment. Look backwards only
-  // through the constant suffix, keeping quiet sounds and all internal pauses.
+  // Low-level random padding can make Whisper invent words. Only treat a
+  // full 10 ms window as noise when every sample is below about -54 dBFS.
+  // Independent signs differ about half the time. Check several spacings
+  // so a quiet, periodic tone with frequent zero crossings is preserved.
+  private static func faintNoise(_ samples: UnsafeBufferPointer<Float>) -> Bool {
+    guard samples.count == 160, samples.allSatisfy({ abs($0) <= 64.0 / 32768 }) else {
+      return false
+    }
+    for lag in 1...3 {
+      var changes = 0
+      for i in lag..<samples.count where (samples[i] < 0) != (samples[i - lag] < 0) {
+        changes += 1
+      }
+      guard changes > samples.count / 4, changes < 3 * samples.count / 4 else { return false }
+    }
+    return true
+  }
+
+  // Only search back through the suffix. Keep all pauses between words.
   private static func recognitionDuration(_ file: AVAudioFile, offset: Int) throws -> Int? {
     let second: AVAudioFramePosition = 16_000
     guard file.length > second,
@@ -105,7 +126,11 @@ public enum SpeechInput {
       guard buffer.frameLength == count else { return nil }
       let chunk = UnsafeBufferPointer(start: samples, count: Int(count))
       if end == file.length { finalLevel = chunk[chunk.count - 1] }
-      if let index = chunk.lastIndex(where: { $0 != finalLevel }) {
+      for upper in stride(from: chunk.count, to: 0, by: -160) {
+        let window = chunk[max(0, upper - 160)..<upper]
+        guard !faintNoise(UnsafeBufferPointer(rebasing: window)),
+          let index = window.lastIndex(where: { $0 != finalLevel })
+        else { continue }
         // Keep one second after the last change. Whisper uses 10 ms steps
         // and measures duration relative to the start offset.
         let padded = start + AVAudioFramePosition(index + 1) + second

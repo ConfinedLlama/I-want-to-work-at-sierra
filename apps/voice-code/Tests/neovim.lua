@@ -482,6 +482,43 @@ names = bridge.capture().identifiers
 check(vim.tbl_contains(names, "row") and vim.tbl_contains(names, "key"),
   "A subscript target does not bind the container or index")
 
+for _, expression in ipairs({
+  "sorted(records, key=lambda count: count + offset)",
+  "(lambda count: count + offset)(seed)",
+  "lambda count, /, *, step=default(1, 2): count * step + offset",
+  "lambda *counts, **options: count_items(counts, options) + offset",
+  "lambda count: lambda factor: count * factor + offset",
+  "lambda count=lambda step: step + offset: count(1)",
+}) do
+  local source = "transform = " .. expression
+  reset({ source, "user_count = 1", "order_count = 2", "" })
+  snapshot = bridge.capture()
+  for _, hidden in ipairs({ "count", "counts", "options", "step", "factor" }) do
+    check(not vim.tbl_contains(snapshot.identifiers, hidden), "Hide " .. hidden .. " outside " .. expression)
+  end
+  check(vim.tbl_contains(snapshot.identifiers, "offset") and vim.tbl_contains(snapshot.identifiers, "transform"),
+    "Keep free names and assignment in " .. expression)
+  check(snapshot.code:find(source, 1, true), "Hint filtering leaves lambda source unchanged")
+end
+for _, expression in ipairs({
+  "f = lambda count=count: count", "f = (lambda count: count)(count)",
+  "f = lambda count: count; count = 1", "f = (lambda count: count, count)",
+  "f = [lambda count: count for item in count]",
+}) do
+  reset({ expression, "" })
+  check(vim.tbl_contains(bridge.capture().identifiers, "count"), "Preserve outer count in " .. expression)
+end
+reset({ "transform = (", "    lambda 数量, step=rate:", "        数量 * step", ")", "" })
+names = bridge.capture().identifiers
+check(vim.tbl_contains(names, "rate") and not vim.tbl_contains(names, "数量")
+    and not vim.tbl_contains(names, "step"), "Keep multiline lambda defaults in the enclosing scope")
+vim.api.nvim_win_set_cursor(0, { 3, 8 })
+check(bridge.capture().identifiers[1] == "数量", "Rank a lambda parameter in its own expression")
+reset({ "scale = lambda \\", "    count, step=base: count * step", "" })
+names = bridge.capture().identifiers
+check(not vim.tbl_contains(names, "count") and vim.tbl_contains(names, "base"),
+  "An explicit line continuation can precede a lambda parameter")
+
 reset({ "let stale = 0", "let current = 1" })
 vim.bo.filetype = "javascript"
 vim.api.nvim_win_set_cursor(0, { 2, 4 })

@@ -169,6 +169,48 @@ local function comprehension_hints(text)
   end))
 end
 
+-- Lambda defaults use the enclosing scope. Hide just the parameter declarations
+-- and references within the body, up to the next delimiter at the same depth.
+local function lambda_hints(text)
+  local stack, hidden, depth = {}, {}, 0
+  local function parameter(fn, pos)
+    local at, name = text:match("^[%s\\*]*()(" .. python_word .. ")", pos)
+    if not name or reserved[name] then return end
+    hidden[name] = hidden[name] or {}
+    table.insert(hidden[name], { at = at, fn = fn })
+  end
+  for pos, mark in text:gmatch("()([(){}%[%],:;lf])") do
+    if opening[mark] then
+      depth = depth + 1
+    elseif mark == "l" then
+      if text:match(word_start .. "lambda" .. word_end, pos) then
+        local fn = { depth = depth, last = #text + 1 }
+        stack[#stack + 1] = fn
+        parameter(fn, pos + #"lambda")
+      end
+    elseif mark ~= "f" or text:match(word_start .. "for" .. word_end, pos) then
+      local fn = stack[#stack]
+      while fn and fn.depth == depth and fn.body do
+        fn.last = pos
+        table.remove(stack)
+        fn = stack[#stack]
+      end
+      if fn and fn.depth == depth then
+        if mark == ":" then fn.body = pos end
+        if mark == "," then parameter(fn, pos + 1) end
+      end
+      if mark == ")" or mark == "]" or mark == "}" then depth = depth - 1 end
+    end
+  end
+  return (text:gsub("()(" .. python_word .. ")", function(pos, name)
+    if not hidden[name] then return end
+    for _, span in ipairs(hidden[name]) do
+      local fn = span.fn
+      if fn.body and (pos == span.at or (pos > fn.body and pos < fn.last)) then return mask(name) end
+    end
+  end))
+end
+
 local function statement_hints(rows, first, last, index)
   local original = rows[first].text
   if last > first then
@@ -179,8 +221,9 @@ local function statement_hints(rows, first, last, index)
   local hints = original
   if hints:find("import", 1, true) then hints = hints:gsub("[^;]+", import_hints) end
   -- Keep the targets available when dictating inside the active expression.
-  if (index < first or index > last) and hints:find("for", 1, true) then
-    hints = comprehension_hints(hints)
+  if index < first or index > last then
+    if hints:find("for", 1, true) then hints = comprehension_hints(hints) end
+    if hints:find("lambda", 1, true) then hints = lambda_hints(hints) end
   end
   if hints == original then return end
   for i, part in ipairs(vim.split(hints, "\n", { plain = true })) do

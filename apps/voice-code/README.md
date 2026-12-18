@@ -105,6 +105,7 @@ With **Neovim** as the destination, check the file, line and text in **Latest re
 The button shows up only for a supported Neovim target and disappears when you change the destination, executable or socket.
 If you move the cursor or edit the buffer first, VoiceCode refuses the insert and keeps the result available for **Copy**.
 Generate a fresh preview to insert at a different location.
+If Neovim does not confirm the insert, for example after a timeout, VoiceCode reports the outcome as unknown and never retries on its own, so check the buffer before inserting again.
 During audio selection, VoiceCode ignores the recording and mode shortcuts.
 The previous transcript, result and any draft answer stay available if you cancel the recording or chooser, or if conversion or transcription fails.
 A successful new transcription replaces them.

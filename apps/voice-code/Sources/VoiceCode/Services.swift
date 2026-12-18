@@ -207,12 +207,22 @@ enum Neovim {
     let file = directory.appendingPathComponent("paste.json")
     try JSONEncoder().encode(Payload(text: text, context: context)).write(
       to: file, options: .atomic)
-    let result = try await evaluate(
-      "dofile(\(LuaExpression.string(bridge.path))).apply(\(LuaExpression.string(file.path)))",
-      settings: settings)
     // A successful process exit only confirms that the RPC completed.
+    // A timeout or failed exit can follow a queued or partial write.
     // Never advise retrying a write whose outcome is unknown.
-    switch try? JSONDecoder().decode(String.self, from: Data(result.utf8)) {
+    let result: String?
+    do {
+      result = try await evaluate(
+        "dofile(\(LuaExpression.string(bridge.path))).apply(\(LuaExpression.string(file.path)))",
+        settings: settings)
+    } catch let error as NeovimConnectionFailure {
+      throw error
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      result = nil
+    }
+    switch result.flatMap({ try? JSONDecoder().decode(String.self, from: Data($0.utf8)) }) {
     case "inserted": return
     case "stale":
       throw VoiceError.message(
@@ -221,6 +231,9 @@ enum Neovim {
       throw VoiceError.message("The Neovim buffer is read-only. Copy the result instead.")
     case "unsupportedMode":
       throw VoiceError.message("Switch to Normal, Insert or Visual mode and try again.")
+    case "virtualSelection":
+      throw VoiceError.message(
+        "Neovim cannot replace a selection past the end of a line. Copy the result instead.")
     case "refused":
       throw VoiceError.message("Neovim refused the paste. Check the buffer before trying again.")
     default:

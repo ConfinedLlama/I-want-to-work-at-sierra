@@ -397,14 +397,14 @@ local function replace_characters(selection, text)
     start, finish = finish, start
   end
   if start[4] ~= 0 or finish[4] ~= 0 then
-    error("Select text without virtual columns before recording")
+    return "virtualSelection"
   end
   local row, col = start[2] - 1, start[3] - 1
   local selected = vim.split(selection, "\n", { plain = true })
   local last_row = row + #selected - 1
   local last_col = (#selected == 1 and col or 0) + #selected[#selected]
   local actual = vim.api.nvim_buf_get_text(0, row, col, last_row, last_col, {})
-  if not vim.deep_equal(actual, selected) then error("Cannot locate the Visual selection") end
+  if not vim.deep_equal(actual, selected) then return "stale" end
 
   -- Match nvim_paste's handling of CR, LF and CRLF. Place the cursor on
   -- the last complete character, even for multibyte and combining characters.
@@ -413,6 +413,7 @@ local function replace_characters(selection, text)
   vim.api.nvim_buf_set_text(0, row, col, last_row, last_col, replacement)
   vim.api.nvim_win_set_cursor(0, { row + #replacement, (#replacement == 1 and col or 0) + tail })
   vim.cmd("normal! \27")
+  return "inserted"
 end
 
 -- A linewise edit replaces rows. The final newline terminates the last
@@ -422,17 +423,20 @@ local function replace_lines(selection, text)
   local selected = vim.split(selection:sub(1, -2), "\n", { plain = true })
   local stop = first + #selected
   local actual = vim.api.nvim_buf_get_lines(0, first, stop, true)
-  if not vim.deep_equal(actual, selected) then error("Cannot locate the selected lines") end
+  if not vim.deep_equal(actual, selected) then return "stale" end
   local normalized = text:gsub("\r\n?", "\n"):gsub("\n$", "")
   local replacement = vim.split(normalized, "\n", { plain = true })
   vim.api.nvim_buf_set_lines(0, first, stop, true, replacement)
   vim.api.nvim_win_set_cursor(0, { first + 1, 0 })
   vim.cmd("normal! \27")
+  return "inserted"
 end
 
 function M.apply(path)
   local payload = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
-  local before, now = payload.context, M.capture()
+  local before = payload.context
+  local captured, now = pcall(M.capture)
+  if not captured then return "stale" end
   -- Renaming a file or changing its language does not increment changedtick.
   for _, key in ipairs({
     "sessionID",
@@ -447,9 +451,9 @@ function M.apply(path)
     return "unsupportedMode"
   end
   if now.mode == "v" then
-    replace_characters(now.selection, payload.text)
+    return replace_characters(now.selection, payload.text)
   elseif now.mode == "V" then
-    replace_lines(now.selection, payload.text)
+    return replace_lines(now.selection, payload.text)
   elseif not vim.api.nvim_paste(payload.text, true, -1) then
     return "refused"
   end

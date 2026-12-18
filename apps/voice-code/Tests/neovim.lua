@@ -52,6 +52,17 @@ vim.bo.readonly = false
 
 reset()
 snapshot = bridge.capture()
+local code_buffer = vim.api.nvim_get_current_buf()
+vim.cmd("enew!")
+vim.bo.buftype = "nofile"
+ok, result = apply(snapshot, "must_not_appear")
+check(not ok and result == "stale", "A special buffer reports a stale target instead of raising")
+check(vim.api.nvim_get_current_line() == "", "No write into the special buffer")
+check(not table.concat(vim.api.nvim_buf_get_lines(code_buffer, 0, -1, false), "\n"):find("must_not_appear", 1, true),
+  "No write into the original buffer")
+
+reset()
+snapshot = bridge.capture()
 vim.cmd("enew!")
 ok = apply(snapshot, "must_not_appear")
 check(not ok, "Reject switched buffer")
@@ -133,8 +144,9 @@ reset({ "a", "preserve" })
 vim.wo.virtualedit = "all"
 vim.cmd("normal! gg0v3l")
 snapshot = bridge.capture()
-ok = apply(snapshot, "invalid")
-check(not ok and vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "a", "preserve" }),
+ok, result = apply(snapshot, "invalid")
+check(not ok and result == "virtualSelection"
+  and vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "a", "preserve" }),
   "Reject character ranges in virtual space without changing the buffer")
 
 reset({ "label = '🐍'", "data = {'猫': 1, '猫': 1,}" })

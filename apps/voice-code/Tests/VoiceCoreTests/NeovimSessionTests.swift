@@ -290,6 +290,16 @@ import Testing
     } catch {
       #expect(error.localizedDescription.contains("Insertion was not confirmed"))
     }
+    var failedExit = model.settings
+    failedExit.nvim = "/usr/bin/false"
+    do {
+      try await Neovim.insert("# failed exit", context: moved, settings: failedExit)
+      Issue.record("A failed RPC exit cannot confirm insertion")
+    } catch {
+      #expect(
+        error.localizedDescription
+          == "Insertion was not confirmed. Check the Neovim buffer before retrying.")
+    }
 
     _ = try await ShellFreeProcess.run(
       executable: model.settings.neovimPath,

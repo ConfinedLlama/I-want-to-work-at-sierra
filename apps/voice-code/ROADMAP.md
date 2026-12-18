@@ -43,6 +43,12 @@ Reproduce defects through the real interface before fixing them and keep regress
 - [x] Trim constant samples at either end of a recording while preserving internal pauses.
 - [x] Validate Python at the actual Normal and Insert mode cursor, including edits inside long functions.
 - [x] Refuse partial focused selections and unfinished model replies before Python insertion.
+- [x] Replace full Visual rows and validate the edit in context, including a header above a clipped body.
+- [x] Filter unpacked comprehension targets and lambda arguments in nearby Python hints.
+- [x] Match spoken acronyms and mixed-case names, ask about overlapping names and accept an answer by position.
+- [x] Let the user insert a reviewed preview once into the original Neovim target after checking for changes.
+- [x] Trim faint random padding, including recordings with alternating noise and digital silence.
+- [x] Cancel delayed shortcut stops from startup and tolerate missing text for an unchanged empty caret.
 
 ## Next priorities
 
@@ -54,7 +60,7 @@ Reproduce defects through the real interface before fixing them and keep regress
 4. Broaden recognition tests to real speakers, quiet speech, room noise and different languages with consent.
 5. Verify switching sessions during interactive use with two open projects, including identical file names and a restarted editor.
 6. Evaluate editor symbols or syntax trees for Python bindings that the indentation heuristic misses.
-7. Check excerpts with several missing levels of indentation, linewise selections and different destination interpreter versions.
+7. Check excerpts with several missing levels of indentation, selections across excerpt boundaries and different destination interpreter versions.
 8. Test longer Python requests and follow-ups for unwarranted guesses or unnecessary questions.
 
 ## Evidence and boundaries
@@ -148,5 +154,22 @@ Private pasteboards and simulated focus covered oversized and unreadable selecti
 Local HTTP fixtures verified that replies marked incomplete cannot reach insertion.
 These checks used simulated recording devices and picker completion.
 Hardware, native UI and cross-app checks still need hands-on verification.
+
+On December 17 and 18, 2026, disposable Neovim sessions exposed linewise replacements that joined the next line or left an extra row at the end of a file.
+Tests now check both boundaries and validate replacements in dictionaries with duplicate entries and multibyte text.
+A header change above a truncated function body must still leave the body inside a valid block.
+
+On December 18, local Whisper decoded synthetic “increment the API request count by two” as an update to `apiRequestCount`.
+With `web_request_count` also present, “decrease the request count by three” prompted for a choice.
+Both a spoken name and “the second one” produced `apiRequestCount -= 3` without Ollama.
+The preview left the buffer untouched until the explicit insertion action.
+Moving the cursor before insertion blocked the write.
+Offscreen rendering covered the file and line label and insertion button.
+
+Whisper added words to 16 synthetic speech clips with faint random padding and to three more with mixed noise and digital silence.
+The revised trimming removed the extra words in these cases.
+Quiet speech can still be missed even when it reaches the decoder.
+Shortcut timing and empty-caret checks used simulated events and private pasteboards.
+Physical input, VoiceOver and cross-app paste still need hands-on checks.
 
 Read the current code and rerun relevant checks before relying on these dated results.

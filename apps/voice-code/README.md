@@ -70,7 +70,7 @@ It checks file accessibility and installed model metadata; transcription, genera
 
 You can also hold the shortcut while you speak and release it to finish.
 A press shorter than 0.3 seconds counts as a tap.
-Releasing a longer hold before the microphone is ready cancels that recording.
+Releasing a longer hold or tapping again before the microphone is ready cancels that recording, even if macOS delivers the event late.
 
 **Control + Option + P** switches between Dictation and Python while idle.
 Under **Setup > Keyboard shortcuts**, you can replace Control + Option with Control + Command or Control + Option + Shift.
@@ -93,15 +93,18 @@ Cancelling a first recording stops VoiceCode waiting for permission, but a macOS
 The first recording may take longer while macOS requests permission and Whisper loads its weights.
 VoiceCode checks for a signal before sending recordings or imported audio to Whisper.
 This catches silence and brief isolated clicks, but background noise can still produce words and very quiet speech may be missed.
-For recordings with long stretches of identical samples at either end, VoiceCode leaves about a second of padding around the changing signal.
-This also handles silence recorded at a constant nonzero level.
-Even a one-bit change can stop the trim, so background noise can defeat it.
-Pauses between words stay intact.
+VoiceCode trims long stretches of constant samples and very faint random noise at the edges of recordings.
+It keeps about a second of padding on each side and leaves pauses between words intact.
+Very quiet sounds that resemble noise can still be trimmed.
 
 Dictation inserts the transcript without asking an LLM to rewrite it.
 Python mode turns an instruction such as "create a function that returns the even numbers from a list" into Python code.
 Use **Record preview**, **Try an instruction**, or **Import audio** to preview output without pasting it into another app.
 Previews and direct Neovim edits skip the focused app's selection entirely.
+With **Neovim** as the destination, check the file, line and text in **Latest result**, then choose **Insert into Neovim** to apply the preview once.
+The button shows up only for a supported Neovim target and disappears when you change the destination, executable or socket.
+If you move the cursor or edit the buffer first, VoiceCode refuses the insert and keeps the result available for **Copy**.
+Generate a fresh preview to insert at a different location.
 During audio selection, VoiceCode ignores the recording and mode shortcuts.
 The previous transcript, result and any draft answer stay available if you cancel the recording or chooser, or if conversion or transcription fails.
 A successful new transcription replaces them.
@@ -116,6 +119,7 @@ The parser accepts indented blocks and some continuation clauses by adjusting on
 In Python buffers, VoiceCode checks a copy of the edited Neovim excerpt at the insertion point.
 Normal mode puts the reply after the cursor character and Insert mode puts it before the cursor.
 For a characterwise Visual selection, the check replaces just the selected bytes.
+For a linewise selection made with **Shift+V**, it replaces the selected rows and checks the surrounding code.
 For example, between the braces of an empty dictionary, `'answer': 42` is a valid entry but `x = 2` is not.
 If both the original and edited excerpts fail to parse, Python's tokenizer locates the surrounding statements in the original excerpt for a more focused check.
 The focused check can set aside an unfinished expression, decorator or empty block header at the end of the captured text.
@@ -125,9 +129,9 @@ An excerpt that starts or ends in the middle of a block can still prevent valida
 When the excerpt begins partway through a function, the checker can supply a temporary enclosing block for the indented code.
 For cursor insertions in other file types, the check only adds any indentation before the cursor and reports a line within the reply.
 Excerpt checks report the proposed Neovim line number.
-Linewise selections and focused-app replies are checked as standalone snippets and report a line within the reply.
-If the selection falls outside the excerpt or the edited excerpt fails to parse, select complete lines with Shift+V and retry.
-Its grammar depends on the installed interpreter, and it cannot guarantee that the snippet is correct in the surrounding file.
+Focused-app replies are checked as standalone snippets and report a line within the reply.
+If a Python selection falls outside the excerpt, shorten the selection and retry.
+The check uses the installed interpreter's grammar and cannot guarantee that the edit is correct in the entire file.
 Replies larger than 256 KiB, unavailable checks and syntax errors block insertion.
 VoiceCode also blocks replies that Ollama marks as unfinished, even if the partial Python parses.
 
@@ -143,10 +147,13 @@ When there is no exact `count` name, VoiceCode asks which one you meant before c
 This local check covers short English increment, decrement, increase and decrease commands with a single ambiguous name.
 When the cursor is on an empty line after simple top-level integer assignments, try “increment the user count by two.”
 If the spoken name uniquely matches the adjacent `user_count` binding, VoiceCode can prepare `user_count += 2` locally without waiting for Ollama.
+“Increment the API request count by two” can produce `apiRequestCount += 2`.
+If both `apiRequestCount` and `web_request_count` are in scope, saying just “request count” in that command leads to a question.
+You also get a question when two names sound identical, such as `userCount` and `user_count`.
 The local rule accepts whole-number digits and English numbers from zero to ten.
 Pauses that split a single command across transcript lines still work.
+VoiceCode checks Python syntax and the destination before insertion.
 Dictation preserves the original line breaks.
-It still checks the syntax and destination before insertion.
 Short references like “rename it” without a selection or code on the cursor line prompt for a target.
 More complex instructions rely on the model, which may still guess.
 
@@ -159,12 +166,13 @@ When a question appears, answer in either of these ways.
 
 Starting a fresh recording with the shortcut or **Record new preview** starts a new request.
 Use **Record answer** to continue the existing one.
-The first answer to a local counter question can resolve without Ollama if it supplies just one matching counter name and the same simple integer assignment rules apply.
+For a local counter question, you can also say “the second one” to pick the second name shown.
+The first answer can resolve without Ollama when it identifies one name or one of the first four displayed positions and the same integer assignment rules apply.
 If generation fails after a spoken answer, edit the transcript in the answer field and choose **Update preview** again.
 The reply uses the original instruction, selection, Neovim snapshot and local model settings.
 Answer transcription uses the currently selected Whisper executable and model with the original identifier hints.
-Check **Latest result** and use **Copy** to place the code yourself.
-Follow-ups never insert into the old target.
+Answers never insert automatically.
+Review **Latest result** and choose **Copy** or, for the original Neovim destination, **Insert into Neovim**.
 For a Neovim request, answers keep the original cursor and selection for syntax checks even if you switch sessions.
 You can answer up to three times, with up to 2,048 UTF-8 bytes per answer.
 Cancellation and errors keep your answer for another attempt.
@@ -233,7 +241,7 @@ The context contains:
 
 If the cursor line or the selection alone exceeds 24,000 bytes, move to a shorter line or reduce the selection.
 Python hints prioritize the cursor and nearby scopes, using indentation and token checks to skip comments, strings, sibling function locals and unrelated class members where possible.
-They favor the bound names in aliased imports and hide comprehension iterators outside their statement.
+They favor the bound names in aliased imports and filter out local names such as unpacked comprehension targets and lambda parameters outside their expression.
 Python names retain underscores regardless of Neovim's word-motion settings.
 Whisper gets a spoken hint such as “user count” for `user_count`.
 VoiceCode considers the first 60 names, skips names longer than 64 bytes and limits the complete spoken prompt to 384 bytes.
@@ -244,7 +252,8 @@ Only the connected Neovim session supplies file context.
 Other open file names are included as metadata and their contents are not read.
 VoiceCode checks only the syntax of each reply, so semantic correctness still depends on the coding model.
 
-Neovim insertion uses `nvim_paste` in Normal, Insert and linewise Visual modes.
+Neovim insertion uses `nvim_paste` in Normal and Insert modes.
+Linewise Visual mode uses `nvim_buf_set_lines` to keep the next line separate and avoid adding a blank row at the end of the file.
 Characterwise Visual mode replaces the exact bytes captured by `getregion` using `nvim_buf_set_text`.
 For example, selecting through the end of a line with `v$` leaves the next line intact.
 For selections in virtual space, move the endpoints onto real characters and retry.

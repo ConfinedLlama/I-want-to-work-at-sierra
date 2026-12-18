@@ -101,17 +101,32 @@ end
 
 local word_start, word_end = "^%f[" .. name_chars .. "]", "%f[^" .. name_chars .. "]"
 
--- Recognize a single name or a flat unpacking such as "for key, value in".
--- A more complex assignment target is not evidence that a name is local.
+-- Follow tuple/list unpacking without treating the receiver of obj.name or
+-- obj[index] as a new binding. Abandon the target on an unfamiliar pattern.
 local function iterator_targets(text, pos)
-  local name, after = text:match(word_start .. "for%s+(" .. python_word .. ")()", pos)
-  if not name then return end
-  local targets = {}
-  while name do
-    targets[#targets + 1] = name
-    local source = text:match("^%s+in" .. word_end .. "()", after)
-    if source then return targets, source end
-    name, after = text:match("^%s*,%s*(" .. python_word .. ")()", after)
+  pos = text:match(word_start .. "for" .. word_end .. "()", pos)
+  if not pos then return end
+  local targets, closing, expect_name = {}, {}, true
+  while pos <= #text do
+    pos = text:find("%S", pos)
+    if not pos then return end
+    local mark = text:sub(pos, pos)
+    if #closing == 0 and #targets > 0 and text:match("^in" .. word_end, pos) then
+      return targets, pos + 2
+    elseif expect_name and (mark == "(" or mark == "[") then
+      closing[#closing + 1] = mark == "(" and ")" or "]"
+    elseif mark == closing[#closing] then
+      closing[#closing], expect_name = nil, false
+    elseif not expect_name and mark == "," then
+      expect_name = true
+    elseif expect_name then
+      local name, after = text:match("^%*?%s*(" .. python_word .. ")()", pos)
+      if not name or reserved[name] then return end
+      targets[#targets + 1], expect_name, pos = name, false, after - 1
+    else
+      return
+    end
+    pos = pos + 1
   end
 end
 

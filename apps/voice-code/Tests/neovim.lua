@@ -460,6 +460,28 @@ names = bridge.capture().identifiers
 check(not vim.tbl_contains(names, "数量") and vim.tbl_contains(names, "minimum"),
   "Keep external names in a Unicode iterator's filter")
 
+for _, target in ipairs({
+  "(count, tag)", "count, *tag", "[tag, count]", "(tag, (count, *tokens))", "count,",
+}) do
+  local source = "totals = [count + offset for " .. target .. " in records if count > minimum]"
+  reset({ source, "user_count = 2", "order_count = 3", "" })
+  names = bridge.capture().identifiers
+  check(not vim.tbl_contains(names, "count") and not vim.tbl_contains(names, "tag")
+      and not vim.tbl_contains(names, "tokens"), "Hide unpacked iterator names outside " .. target)
+  check(vim.tbl_contains(names, "records") and vim.tbl_contains(names, "offset")
+      and vim.tbl_contains(names, "minimum"), "Keep outer references around " .. target)
+  vim.api.nvim_win_set_cursor(0, { 1, #"totals = [" })
+  check(bridge.capture().identifiers[1] == "count", "Use the unpacked iterator at the cursor")
+end
+reset({ "pairs = [count for (", "    count, tag,", ") in count.items()]", "" })
+names = bridge.capture().identifiers
+check(vim.tbl_contains(names, "count") and not vim.tbl_contains(names, "tag"),
+  "A multiline tuple target does not shadow its iterable")
+reset({ "items = [row for row[key] in records]", "" })
+names = bridge.capture().identifiers
+check(vim.tbl_contains(names, "row") and vim.tbl_contains(names, "key"),
+  "A subscript target does not bind the container or index")
+
 reset({ "let stale = 0", "let current = 1" })
 vim.bo.filetype = "javascript"
 vim.api.nvim_win_set_cursor(0, { 2, 4 })

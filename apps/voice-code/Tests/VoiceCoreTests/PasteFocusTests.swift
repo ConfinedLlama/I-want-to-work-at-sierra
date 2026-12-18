@@ -194,3 +194,43 @@ private func snapshot(
     try field.validate(field, mode: .python)
   }
 }
+
+@Test @MainActor func unchangedCaretCanReportEitherMissingOrEmptySelectedText() async throws {
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  try #require(board.setString("prior copy", forType: .string))
+  let caret = NSRange(location: 4, length: 0)
+  let captured = snapshot(text: nil, range: caret)
+  let empty = snapshot(text: "", range: caret)
+  var sent = false
+  try await PasteboardDelivery.paste(
+    "draft", on: board,
+    validate: {
+      // The field reports no selected text until the clipboard is ready.
+      let prepared = board.string(forType: .string) == "draft"
+      try captured.validate(prepared ? empty : captured)
+    },
+    send: { sent = true })
+  #expect(sent)
+  #expect(board.string(forType: .string) == "prior copy")
+  try empty.validate(captured, mode: .python)
+}
+
+@Test func missingSelectedTextDoesNotConcealAChangeToTheSelection() {
+  let caret = snapshot(text: nil, range: NSRange(location: 4, length: 0))
+  #expect(throws: VoiceError.self) {
+    try caret.validate(snapshot(text: "", range: NSRange(location: 5, length: 0)))
+  }
+  #expect(throws: VoiceError.self) {
+    try caret.validate(snapshot(text: "x", range: NSRange(location: 4, length: 0)))
+  }
+  // Without a range there is no evidence that the selection is empty.
+  #expect(throws: VoiceError.self) {
+    try snapshot(text: "", range: nil).validate(snapshot(text: nil, range: nil))
+  }
+  for range in [NSRange(location: 4, length: 1), NSRange(location: NSNotFound, length: 0)] {
+    #expect(throws: VoiceError.self) {
+      try snapshot(text: "", range: range).validate(snapshot(text: nil, range: range))
+    }
+  }
+}

@@ -96,7 +96,10 @@ public struct PasteSelection: Equatable {
     self.text = String(prefix)
     truncated = prefix.endIndex != original.endIndex
     self.range = range
-    digest = text.map { SHA256.hash(data: Data($0.utf8)) }
+    // A zero-length AX range confirms an empty selection even when the
+    // field alternates between nil and "". Keep comparing the caret itself.
+    let emptyCaret = original.isEmpty && range?.length == 0 && range?.location != NSNotFound
+    digest = emptyCaret ? nil : text.map { SHA256.hash(data: Data($0.utf8)) }
   }
 
   public func validate(for mode: VoiceMode) throws {

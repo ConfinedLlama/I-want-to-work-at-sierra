@@ -51,7 +51,7 @@ public enum SpeechInput {
     // consecutive windows above about -72 dBFS rules it out even across a boundary.
     let threshold = 8.0 / 32768
     var activeWindows = 0
-    var initialLevel: Float = 0
+    var initialLevel: Float?
     var firstSound: AVAudioFramePosition?
     while file.framePosition < file.length {
       try Task.checkCancellation()
@@ -60,11 +60,13 @@ public enum SpeechInput {
       let frames = Int(buffer.frameLength)
       guard frames > 0 else { break }
       let window = UnsafeBufferPointer(start: samples, count: frames)
-      if start == 0 { initialLevel = samples[0] }
       if faintNoise(window) {
         activeWindows = 0
         continue
       }
+      // Only retained windows can establish a reference for constant silence.
+      // Otherwise a random first sample makes all following zeros look active.
+      if initialLevel == nil { initialLevel = samples[0] }
       // Compare against the initial level to retain quiet onsets, including
       // a one-bit step exactly between two windows.
       if firstSound == nil, window.contains(where: { $0 != initialLevel }) {
@@ -116,7 +118,7 @@ public enum SpeechInput {
       let samples = buffer.floatChannelData?[0]
     else { return nil }
     var end = file.length
-    var finalLevel: Float = 0
+    var finalLevel: Float?
     while end > 0 {
       try Task.checkCancellation()
       let start = max(0, end - second)
@@ -125,12 +127,11 @@ public enum SpeechInput {
       try file.read(into: buffer, frameCount: count)
       guard buffer.frameLength == count else { return nil }
       let chunk = UnsafeBufferPointer(start: samples, count: Int(count))
-      if end == file.length { finalLevel = chunk[chunk.count - 1] }
       for upper in stride(from: chunk.count, to: 0, by: -160) {
         let window = chunk[max(0, upper - 160)..<upper]
-        guard !faintNoise(UnsafeBufferPointer(rebasing: window)),
-          let index = window.lastIndex(where: { $0 != finalLevel })
-        else { continue }
+        if faintNoise(UnsafeBufferPointer(rebasing: window)) { continue }
+        if finalLevel == nil { finalLevel = chunk[upper - 1] }
+        guard let index = window.lastIndex(where: { $0 != finalLevel }) else { continue }
         // Keep one second after the last change. Whisper uses 10 ms steps
         // and measures duration relative to the start offset.
         let padded = start + AVAudioFramePosition(index + 1) + second

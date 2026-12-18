@@ -202,3 +202,15 @@ func faintNoiseCannotStartWhisperOrExtendTheRecording(peak: Int16) async throws 
   let padding = noise(16)
   #expect(try await whisperRange(padding + tone + padding) == "2000,2100")
 }
+
+@Test func noiseBeyondDigitalSilenceDoesNotSetItsReferenceLevel() async throws {
+  let padding = noise(48)
+  let silence = Array(repeating: Int16(0), count: 3 * 16000)
+  let word = (0..<1600).map { Int16(30 * sin(Double($0) * .pi / 32)) }
+  #expect(try await whisperRange(padding + silence + word + silence + padding) == "5000,2100")
+  // Preserve a one-bit change in the constant segment, even after random padding.
+  var onset = silence
+  onset[16000] = 1
+  #expect(try await whisperRange(padding + onset + word) == "3000")
+  #expect(try await whisperRange(word + onset + padding) == "0,2110")
+}

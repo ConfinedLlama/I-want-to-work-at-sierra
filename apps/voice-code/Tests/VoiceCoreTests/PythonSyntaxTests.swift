@@ -427,6 +427,20 @@ func editsInClippedClassMethodsIgnoreIncompleteSiblings(tail: String) async thro
   }
 }
 
+@Test(arguments: ["    def later(self):", "    @property", "    x = summarize("])
+func clippedMethodBodiesIgnoreAShallowerIncompleteSibling(tail: String) async throws {
+  // The excerpt starts inside a method whose header is above the 100-line window.
+  let before = String(repeating: "        total = 1\n", count: 99) + "        "
+  let placement = reportPlacement(before, "\n        return total\n\n" + tail, startLine: 32)
+  try await PythonSyntax.validate("total += 1", placement: placement)
+  do {
+    try await PythonSyntax.validate("total = )", placement: placement)
+    Issue.record("An invalid assignment was accepted inside a clipped method")
+  } catch {
+    #expect(error.localizedDescription.contains("Neovim excerpt near line 131."))
+  }
+}
+
 @Test func clippedMethodsKeepUnindentedContinuationLinesInTheExpression() async throws {
   for (open, entry, close) in [("[", "count", "]"), ("{", "'count': count", "}")] {
     let lines = [

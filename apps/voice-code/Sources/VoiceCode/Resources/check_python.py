@@ -72,10 +72,11 @@ def selected_source(before, selected, after, reply, clipped):
     header = "if True:\n" if level else ""
     left = header + before[len("".join(lines[:start])):]
     right = after[:len(after) - len("".join(lines[stop:]))]
-    if stop < len(lines):
-        # An unfinished statement can be the only visible body of the edited
-        # header. Keep its indentation in the parser copy so a replacement
-        # cannot orphan that body and a valid rename still has a suite.
+    # An unfinished statement can be the only visible body of the edited
+    # header. Keep its indentation in the parser copy so a replacement
+    # cannot orphan that body and a valid rename still has a suite. A row
+    # shallower than the wrapped suite cannot be such a body.
+    if stop < len(lines) and len(indentation(lines[stop]).expandtabs()) >= (level or 0):
         right += indentation(lines[stop]) + "pass"
     return left + reply + right, start - bool(header)
 

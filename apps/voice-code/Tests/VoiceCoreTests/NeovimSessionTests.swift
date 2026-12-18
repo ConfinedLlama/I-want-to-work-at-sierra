@@ -275,8 +275,36 @@ import Testing
     model.insertPreview()
     try await waitForConnection(model)
     #expect(model.isError)
+    #expect(
+      model.message
+        == "Neovim changed. Nothing was inserted. Copy the result or generate a new preview.")
     #expect(model.result == "# reviewed")
     #expect(model.previewTarget == nil)
+    #expect(try await Neovim.capture(settings: model.settings) == moved)
+
+    var noResponse = model.settings
+    noResponse.nvim = "/usr/bin/true"
+    do {
+      try await Neovim.insert("# no response", context: moved, settings: noResponse)
+      Issue.record("An empty response cannot confirm insertion")
+    } catch {
+      #expect(error.localizedDescription.contains("Insertion was not confirmed"))
+    }
+
+    _ = try await ShellFreeProcess.run(
+      executable: model.settings.neovimPath,
+      arguments: ["--server", socket, "--remote-expr", "execute('setlocal readonly')"], timeout: 5)
+    do {
+      try await Neovim.insert("# read only", context: moved, settings: model.settings)
+      Issue.record("A read-only buffer must reject the edit")
+    } catch {
+      #expect(
+        error.localizedDescription == "The Neovim buffer is read-only. Copy the result instead.")
+    }
+    _ = try await ShellFreeProcess.run(
+      executable: model.settings.neovimPath,
+      arguments: ["--server", socket, "--remote-expr", "execute('setlocal noreadonly')"], timeout: 5
+    )
     #expect(try await Neovim.capture(settings: model.settings) == moved)
 
     model.tryInstruction()

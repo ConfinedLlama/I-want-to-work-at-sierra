@@ -207,9 +207,26 @@ enum Neovim {
     let file = directory.appendingPathComponent("paste.json")
     try JSONEncoder().encode(Payload(text: text, context: context)).write(
       to: file, options: .atomic)
-    _ = try await evaluate(
+    let result = try await evaluate(
       "dofile(\(LuaExpression.string(bridge.path))).apply(\(LuaExpression.string(file.path)))",
       settings: settings)
+    // A successful process exit only confirms that the RPC completed.
+    // Never advise retrying a write whose outcome is unknown.
+    switch try? JSONDecoder().decode(String.self, from: Data(result.utf8)) {
+    case "inserted": return
+    case "stale":
+      throw VoiceError.message(
+        "Neovim changed. Nothing was inserted. Copy the result or generate a new preview.")
+    case "readOnly":
+      throw VoiceError.message("The Neovim buffer is read-only. Copy the result instead.")
+    case "unsupportedMode":
+      throw VoiceError.message("Switch to Normal, Insert or Visual mode and try again.")
+    case "refused":
+      throw VoiceError.message("Neovim refused the paste. Check the buffer before trying again.")
+    default:
+      throw VoiceError.message(
+        "Insertion was not confirmed. Check the Neovim buffer before retrying.")
+    }
   }
 }
 

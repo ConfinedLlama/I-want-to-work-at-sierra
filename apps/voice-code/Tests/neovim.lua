@@ -18,7 +18,7 @@ local function apply(snapshot, text)
   vim.fn.writefile({ vim.json.encode({ context = snapshot, text = text }) }, path)
   local ok, result = pcall(bridge.apply, path)
   vim.fn.delete(path)
-  return ok, result
+  return ok and result == "inserted", result
 end
 
 reset()
@@ -33,8 +33,8 @@ check(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("user
 reset()
 snapshot = bridge.capture()
 vim.api.nvim_buf_set_lines(0, 0, 1, false, { "user_count = 99" })
-ok = apply(snapshot, "must_not_appear")
-check(not ok, "Reject changed buffer")
+ok, result = apply(snapshot, "must_not_appear")
+check(not ok and result == "stale", "Reject changed buffer")
 check(not table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("must_not_appear", 1, true), "No stale write")
 
 reset()
@@ -46,8 +46,8 @@ check(not ok, "Reject changed cursor")
 reset()
 snapshot = bridge.capture()
 vim.bo.readonly = true
-ok = apply(snapshot, "must_not_appear")
-check(not ok, "Reject read-only buffer")
+ok, result = apply(snapshot, "must_not_appear")
+check(not ok and result == "readOnly", "Reject read-only buffer")
 vim.bo.readonly = false
 
 reset()
@@ -69,7 +69,7 @@ for _, change in ipairs({ "rename", "language" }) do
   check(revised.buffer == snapshot.buffer and revised.changedtick == snapshot.changedtick,
     change .. " leaves the buffer number and text revision unchanged")
   ok, result = apply(snapshot, "must_not_appear")
-  check(not ok and tostring(result):find("Neovim changed", 1, true),
+  check(not ok and result == "stale",
     "Reject a stale context after " .. change)
   check(vim.api.nvim_get_current_line() == "", change .. " does not paste into the new context")
 end

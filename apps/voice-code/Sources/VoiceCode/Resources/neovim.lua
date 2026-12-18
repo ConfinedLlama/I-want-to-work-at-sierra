@@ -439,19 +439,19 @@ function M.apply(path)
     "buffer", "window", "file", "filetype", "changedtick", "row", "column", "mode", "selection", "selectionState", "selectionOffset",
   }) do
     if before[key] ~= now[key] then
-      error("Neovim changed while generating. Output is available in VoiceCode; nothing was inserted.")
+      return "stale"
     end
   end
-  if not vim.bo.modifiable or vim.bo.readonly then error("Buffer is read-only") end
+  if not vim.bo.modifiable or vim.bo.readonly then return "readOnly" end
   if not (now.mode == "n" or now.mode == "i" or now.mode == "v" or now.mode == "V") then
-    error("Use Normal, Insert, or Visual mode before recording")
+    return "unsupportedMode"
   end
   if now.mode == "v" then
     replace_characters(now.selection, payload.text)
   elseif now.mode == "V" then
     replace_lines(now.selection, payload.text)
   elseif not vim.api.nvim_paste(payload.text, true, -1) then
-    error("Neovim refused the paste")
+    return "refused"
   end
   return "inserted"
 end
